@@ -1,0 +1,421 @@
+import AppKit
+
+extension App {
+    func openNote(_ file:URL,reload:Bool = false) {
+        let url = file.absoluteURL.standardizedFileURL
+        guard flush() else { book.reveal(active?.url); return }
+        do {
+            let n:Note
+            if !reload,let cached = notes[url],!cached.changedOnDisk() { n = cached }
+            else {
+                n = try Note(url,style:style)
+                notes[url] = n
+            }
+#if METAL_EDITOR && !BLIND
+            hidePage()
+            rememberTab()
+            findBar.noteWillChange()
+            pendingPreviewY = positions[url]?.previewY
+#endif
+            active?.scroll.removeFromSuperview()
+#if METAL_EDITOR
+            active?.editor.onChange = nil
+            active?.editor.onScroll = nil
+#else
+            active?.editor.delegate = nil
+            active?.editor.textStorage?.delegate = nil
+#endif
+            active = n
+#if BLIND
+            n.editor.showTrial(Trials.number)
+#endif
+            if !tabs.contains(url) { tabs.append(url) }
+            recency.removeAll { $0 == url }
+            recency.append(url)
+            while recency.count > 6 { notes.removeValue(forKey:recency.removeFirst()) }
+#if METAL_EDITOR
+            n.editor.onChange = { [weak self,weak n] in
+                guard let self,let n,self.active === n else { return }
+                self.didEdit(n)
+            }
+            n.editor.onScroll = { [weak self] in
+                if self?.mode == .split { self?.syncScroll() }
+            }
+#else
+            n.editor.delegate = self
+            n.editor.textStorage?.delegate = self
+#endif
+            n.editor.onEscape = { [weak self] in if self?.focus == true { self?.toggleFocus() } }
+            canvas.addSubview(n.scroll,positioned:.below,relativeTo:divider)
+#if !METAL_EDITOR
+            n.scroll.contentView.postsBoundsChangedNotifications = true
+#endif
+            book.current = url
+            if !isTesting { dict.set(url.path,forKey:"last") }
+            window.isDocumentEdited = false
+            generation += 1
+            refresh()
+#if METAL_EDITOR && !BLIND
+            positions[url]?.restore(n.editor)
+            findBar.noteDidChange()
+#endif
+            takeFocus()
+        } catch { showError(error) }
+    }
+    func takeFocus() {
+#if METAL_EDITOR && !BLIND
+        if let currentPage { currentPage.focusSearch(); return }
+#endif
+        if previewing && mode == .read { window.makeFirstResponder(reader); return }
+#if BLIND
+        window.makeFirstResponder(active?.editor.input)
+#else
+        window.makeFirstResponder(active?.editor)
+#endif
+    }
+    func showError(_ error:Error) {
+        pendingChanges = true
+        NSAlert(error:error).runModal()
+        pendingChanges = false
+    }
+    func flush() -> Bool {
+#if METAL_EDITOR
+        active?.editor.unmarkText()
+#endif
+        cancelSaveTimers()
+        guard let n = active,n.dirty else { return true }
+        do {
+            try n.flush()
+            window.isDocumentEdited = false
+#if METAL_EDITOR && !BLIND
+            clearRecovery(n.url)
+#endif
+            return true
+        } catch { return resolve(n,error:error) }
+    }
+    func resolve(_ n:Note,error:Error) -> Bool {
+        guard !pendingChanges else { return false }
+        pendingChanges = true
+        defer { pendingChanges = false }
+        let a = NSAlert()
+        a.messageText = "Couldn’t save \(n.url.lastPathComponent)"
+        a.informativeText = error.localizedDescription
+        a.addButton(withTitle:"Save As…")
+        a.addButton(withTitle:"Keep Editing")
+        a.addButton(withTitle:"Discard My Changes").hasDestructiveAction = true
+        let r = a.runModal()
+        if r == .alertFirstButtonReturn { return saveCopy(n) }
+        if r == .alertThirdButtonReturn {
+#if METAL_EDITOR && !BLIND
+            clearRecovery(n.url)
+#endif
+            n.saved = n.revision
+            notes.removeValue(forKey:n.url)
+            if fm.fileExists(atPath:n.url.path) { openNote(n.url,reload:true) } else { closeTab(n.url) }
+            return true
+        }
+        return false
+    }
+    @objc func save() {
+        if showingPage { window.makeFirstResponder(nil); return }
+#if METAL_EDITOR && !BLIND
+        if let n = active, isDraft(n.url) { _ = saveDraft(n.url); return }
+#endif
+        _ = flush()
+    }
+    @objc func saveAs() {
+#if METAL_EDITOR && !BLIND
+        if !showingPage, let n = active, isDraft(n.url) { _ = saveDraft(n.url); return }
+#endif
+        if !showingPage,let n = active { _ = saveCopy(n) }
+    }
+    func saveCopy(_ n:Note) -> Bool {
+        let p = NSSavePanel()
+        p.directoryURL = n.url.deletingLastPathComponent()
+        p.nameFieldStringValue = n.url.deletingPathExtension().lastPathComponent + " copy.md"
+        guard p.runModal() == .OK, let url = p.url else { return false }
+        do {
+            disk.sync {}
+            try n.editor.string.write(to:url,atomically:true,encoding:.utf8)
+            n.saved = n.revision
+            notes.removeValue(forKey:n.url)
+            openNote(url,reload:true)
+            return true
+        } catch { showError(error); return false }
+    }
+    private func cancelSaveTimers() {
+        saveDelay?.invalidate()
+        periodic?.invalidate()
+        saveDelay = nil
+        periodic = nil
+    }
+    func startSave() {
+        guard let n = active else { return }
+#if METAL_EDITOR
+        guard !n.editor.hasMarkedText() else { return }
+#endif
+        cancelSaveTimers()
+        n.autosave { [weak self,weak n] in
+            guard let self,let n,self.active === n else { return }
+            self.window.isDocumentEdited = n.dirty
+#if METAL_EDITOR && !BLIND
+            if !n.dirty { self.clearRecovery(n.url) }
+#endif
+            if let error = n.failure { _ = self.resolve(n,error:error) }
+            else if n.dirty && self.saveDelay?.isValid != true { self.startSave() }
+        }
+    }
+#if !METAL_EDITOR
+    func textStorage(_ storage:NSTextStorage,didProcessEditing editedMask:NSTextStorageEditActions,range:NSRange,changeInLength delta:Int) {
+        guard editedMask.contains(.editedCharacters),let n = active else { return }
+        let pos = storage.mutableString.lineRange(for:NSRange(location:min(range.location,storage.length),length:0)).location
+        n.paint.reset(from:pos)
+    }
+    func textDidChange(_ notification:Notification) {
+        guard let n = active,notification.object as? Editor === n.editor else { return }
+        didEdit(n)
+    }
+#endif
+    func didEdit(_ n:Note) {
+        n.revision += 1
+#if METAL_EDITOR && !BLIND
+        if !findBar.isHidden { findBar.textEdited() }
+        scheduleRecovery()
+#endif
+        if !window.isDocumentEdited { window.isDocumentEdited = true }
+        saveDelay?.invalidate()
+        saveDelay = Timer.scheduledTimer(withTimeInterval:1.5,repeats:false) { [weak self] _ in self?.startSave() }
+        // Bound unsaved work even when typing never pauses.
+        if periodic?.isValid != true {
+            periodic = Timer.scheduledTimer(withTimeInterval:10,repeats:false) { [weak self] _ in self?.startSave() }
+        }
+        if previewing { requestPreview() }
+    }
+    func requestPreview(now:Bool = false) {
+        previewDelay?.invalidate()
+        guard previewing else { return }
+        if now { render(); return }
+        if -renderStarted.timeIntervalSinceNow > 1 { renderStarted = Date() }
+        let delay = min(0.14,max(0.01,0.65+renderStarted.timeIntervalSinceNow))
+        previewDelay = Timer.scheduledTimer(withTimeInterval:delay,repeats:false) { [weak self] _ in self?.render() }
+    }
+    func render() {
+        guard previewing,let n = active,let reader,let preview else { return }
+        if rendering { rerender = true; return }
+        rendering = true
+        rerender = false
+        renderStarted = Date()
+        let ticket = generation
+        let width = preview.contentSize.width-2*reader.textContainerInset.width-14
+        let text = n.editor.string, url = n.url, previous = previewBlocks
+        previewQueue.async { [renderer,style,weak self] in
+            let result = renderer.render(text,file:url,style:style,width:width,previous:previous)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.rendering = false
+                if ticket == self.generation, self.previewing, let reader = self.reader, let storage = reader.textStorage {
+                    let pos = self.preview?.contentView.bounds.origin ?? .zero
+                    let length = storage.length - (result.range?.length ?? storage.length) + result.content.length
+                    let lazyLayout = !result.hasTables && length >= 400_000
+                    if reader.layoutManager?.allowsNonContiguousLayout != lazyLayout {
+                        reader.layoutManager?.allowsNonContiguousLayout = lazyLayout
+                    }
+                    result.apply(to:storage)
+                    self.previewBlocks = result.blocks
+                    self.previewHasTables = result.hasTables
+                    if previous == nil {
+                        reader.linkTextAttributes = [.foregroundColor:self.style.accent,.underlineStyle:1]
+                    }
+                    // TextKit reuses the unchanged paragraphs. Finish layout
+                    // before restoring the scroll position or syncing heights.
+                    if !lazyLayout, let box = reader.textContainer { reader.layoutManager?.ensureLayout(for:box) }
+#if METAL_EDITOR && !BLIND
+                    reader.scroll(NSPoint(x:pos.x,y:self.pendingPreviewY ?? pos.y))
+                    self.pendingPreviewY = nil
+                    if self.mode == .split { self.syncScroll() }
+#else
+                    reader.scroll(pos)
+                    self.syncScroll()
+#endif
+                }
+                if self.rerender { self.render() }
+            }
+        }
+    }
+    @objc func scrollChanged(_ notification:Notification) {
+        // AppKit sometimes repaints only a narrow exposed strip through the
+        // middle of a cell. Invalidate the viewport, never the entire note.
+        if previewHasTables, let clip = notification.object as? NSClipView,
+           clip === preview?.contentView, let reader {
+            reader.setNeedsDisplay(reader.visibleRect)
+            return
+        }
+#if METAL_EDITOR
+        return
+#else
+        guard previewing,mode == .split,let clip = notification.object as? NSClipView,clip === active?.scroll.contentView else { return }
+        syncScroll()
+#endif
+    }
+    func syncScroll() {
+        guard style.sync,let src = active?.scroll,let dst = preview,let reader else { return }
+#if METAL_EDITOR
+        let percent = src.scrollFraction
+#else
+        let percent = (src.contentView.bounds.minY/max(1,src.documentView!.bounds.height-src.contentSize.height)).clamped(0...1)
+#endif
+        let y = percent * max(0,reader.frame.height-dst.contentSize.height)
+        if abs(dst.contentView.bounds.minY-y) > 0.5 { dst.contentView.scroll(to:NSPoint(x:0,y:y)); dst.reflectScrolledClipView(dst.contentView) }
+    }
+    func pinnedTab(_ i:Int) -> Bool {
+#if METAL_EDITOR && !BLIND
+        return tabs.indices.contains(i) && pinned.contains(tabs[i])
+#else
+        return false
+#endif
+    }
+    @objc func tabClick(_ sender:NSButton) {
+#if METAL_EDITOR && !BLIND
+        selectTab(sender.tag)
+#else
+        openNote(tabs[sender.tag])
+#endif
+    }
+    @objc func closeClick(_ sender:NSButton) {
+        if tabs.indices.contains(sender.tag) { closeTab(tabs[sender.tag]); return }
+#if METAL_EDITOR && !BLIND
+        let index = sender.tag-tabs.count
+        if pages.indices.contains(index) { closePage(pages[index]) }
+#endif
+    }
+    @objc func closeNote() {
+#if METAL_EDITOR && !BLIND
+        if let currentPage { closePage(currentPage); return }
+#endif
+        if let url = active?.url { closeTab(url) } else { window.performClose(nil) }
+    }
+    func closeTab(_ url:URL) {
+        guard let i = tabs.firstIndex(of:url) else { return }
+#if METAL_EDITOR && !BLIND
+        // An untitled note is saved, deleted or kept open before its tab closes.
+        if isDraft(url) && !resolveDraft(url) { return }
+#endif
+        let current = active?.url == url
+        if current && !flush() { return }
+#if METAL_EDITOR && !BLIND
+        let visible = currentPage?.tab
+        if current { rememberTab(); findBar.noteWillChange() }
+        closedTabs.append(positions.removeValue(forKey:url) ?? TabPosition(url))
+#if METAL_EDITOR && !BLIND
+        pinned.remove(url)
+        missing.remove(url)
+        discardDraft(url)
+#endif
+        if closedTabs.count > 25 { closedTabs.removeFirst() }
+#endif
+        tabs.removeAll { $0 == url }
+        recency.removeAll { $0 == url }
+        notes.removeValue(forKey:url)
+        if current && active?.url == url {
+            active?.scroll.removeFromSuperview()
+            active = nil
+            generation += 1
+            book.current = nil
+            if !tabs.isEmpty { openNote(tabs[min(i,tabs.count-1)]) }
+            else {
+                focus = false
+                dict.removeObject(forKey:"last")
+#if METAL_EDITOR && !BLIND
+                findBar.dismiss()
+#endif
+            }
+        }
+#if METAL_EDITOR && !BLIND
+        if let visible, currentPage == nil { showPage(visible); return }
+        if active == nil && currentPage == nil, let other = pages.last { showPage(other.tab); return }
+#endif
+        refresh()
+    }
+    @objc func openFile() {
+        let p = NSOpenPanel()
+        p.directoryURL = book.root.url
+        guard p.runModal() == .OK,let url = p.url else { return }
+        openNote(url)
+    }
+    @objc func openFolder() {
+        let p = NSOpenPanel()
+        p.directoryURL = book.root.url
+        p.canChooseFiles = false
+        p.canChooseDirectories = true
+        guard p.runModal() == .OK,let url = p.url,flush() else { return }
+        book.root = Entry(url)
+        dict.set(url.path,forKey:"folder")
+        hiddenSide = false
+        focus = false
+        refresh()
+        if let file = book.root.children().first(where:{!$0.folder}) { openNote(file.url) }
+    }
+    @objc func newNote() { createNoteFile(in:book.root.url) }
+    func createNoteFile(in folder:URL) {
+#if METAL_EDITOR && !BLIND
+        newDraft(in:folder)
+#else
+        let p = NSSavePanel()
+        p.directoryURL = folder
+        p.nameFieldStringValue = "Untitled.md"
+        p.title = "New note"
+        p.prompt = "Create"
+        p.canCreateDirectories = true
+        guard p.runModal() == .OK,var url = p.url,flush() else { return }
+        if url.pathExtension.isEmpty { url.appendPathExtension("md") }
+        do {
+            try Data().write(to:url,options:.withoutOverwriting)
+            mode = .write
+            openNote(url)
+        } catch { showError(error) }
+#endif
+    }
+    @objc func toggleSide() { hiddenSide.toggle(); dict.set(hiddenSide,forKey:"sideHidden"); refresh() }
+    @objc func changeMode() { setMode(Mode(rawValue:modes.selectedSegment) ?? .write) }
+    func setMode(_ new:Mode) {
+        focus = false
+#if METAL_EDITOR && !BLIND
+        hidePage()
+        if new == .read { findBar.dismiss() }
+#endif
+        mode = new
+        refresh()
+        takeFocus()
+    }
+    @objc func togglePreview() { setMode(mode == .read ? .write:.read) }
+    @objc func toggleSplit() { setMode(mode == .split ? .write:.split) }
+    @objc func toggleFocus() {
+        guard active != nil else { return }
+#if METAL_EDITOR && !BLIND
+        hidePage()
+#endif
+        focus.toggle()
+        refresh()
+        takeFocus()
+        if let n = active { n.editor.scrollRangeToVisible(n.editor.selectedRange()) }
+    }
+    func applyStyle() {
+        style.save()
+        generation += 1
+#if METAL_EDITOR && !BLIND
+        if showingPage { rememberTab() }
+#endif
+        for n in notes.values { n.apply(style) }
+        refresh()
+#if METAL_EDITOR && !BLIND
+        if let currentPage {
+            if let n = active { positions[n.url]?.restore(n.editor) }
+            currentPage.updateValues()
+            return
+        }
+#endif
+        takeFocus()
+    }
+    @objc func bigger() { style.size = min(36,style.size+1); applyStyle() }
+    @objc func smaller() { style.size = max(12,style.size-1); applyStyle() }
+}

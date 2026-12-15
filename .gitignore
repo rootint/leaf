@@ -1,0 +1,31 @@
+# macOS
+.DS_Store
+
+# Built apps. Rebuild with the build-*.sh scripts.
+*.app/
+
+# Check output written next to the apps
+*.log
+
+# Benchmark recordings and compiled helpers. The scripts and RESULTS.md stay.
+# power.log lists every process that ran on the machine during the run.
+Benchmark/power.log
+Benchmark/samples.csv
+Benchmark/run*/
+Benchmark/orig/
+Benchmark/*-run.md
+Benchmark/drive
+Benchmark/stats
+
+# Personal notes. Only the sample documents are tracked.
+Notes/*
+!Notes/Welcome.md
+Metal Notes/*
+!Metal Notes/Markdown test.md
+!Metal Notes/leaf-icon.png
+Trial Notes/
+
+# Editor and tool state
+.claude/
+*.swp
+xcuserdata/

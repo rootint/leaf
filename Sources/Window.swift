@@ -1,0 +1,506 @@
+import AppKit
+
+class Panel: NSView {
+    override var isFlipped: Bool { true }
+    func fill(_ color:NSColor) { wantsLayer = true; layer?.backgroundColor = color.cgColor }
+}
+final class Canvas: Panel {
+    var redraw:(()->Void)?
+    override func layout() { super.layout(); redraw?() }
+}
+final class Grip: Panel {
+    var drag:((CGFloat)->Void)?
+    override func resetCursorRects() { addCursorRect(bounds,cursor:.resizeLeftRight) }
+    override func mouseDragged(with event:NSEvent) { drag?(event.locationInWindow.x) }
+    override func draw(_ dirtyRect:NSRect) {
+        NSColor.separatorColor.setFill()
+        NSRect(x:floor(bounds.midX),y:0,width:1,height:bounds.height).fill()
+    }
+}
+enum Mode: Int { case write, read, split }
+
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, NSTextStorageDelegate {
+    var style = Style()
+    var window:NSWindow!
+    var book:Explorer!
+    var active:Note?
+    var notes = [URL:Note]()
+    var tabs = [URL]()
+    var recency = [URL]()
+#if METAL_EDITOR && !BLIND
+    var positions = [URL:TabPosition]()
+    var closedTabs = [TabPosition]()
+    var pendingPreviewY:CGFloat?
+    lazy var findBar = NoteFindBar(self)
+    let shortcuts = Shortcuts()
+    var displaySyncItem:NSMenuItem?
+    var pages = [PreferencePage]()
+    var currentPage:PreferencePage?
+    var restoredPages = [PreferenceTab]()
+    var restoredPage:PreferenceTab?
+#if METAL_EDITOR && !BLIND
+    var pinned = Set<URL>()
+    var watches = [URL:FileWatch]()
+    var folderWatch:FolderWatch?
+    var missing = Set<URL>()
+    var recoveryTimer:Timer?
+    var recoveryDue:Date?
+    lazy var recoveryFolder:URL = App.defaultRecoveryFolder()
+    lazy var draftsFolder:URL = App.defaultRecoveryFolder().deletingLastPathComponent().appendingPathComponent("Drafts",isDirectory:true)
+    var draftTargets = [URL:URL]()
+#endif
+    var showingPage:Bool { currentPage != nil }
+#if DESIGN
+    let design = DesignParts()
+#endif
+#else
+    var showingPage:Bool { false }
+#endif
+    var mode:Mode = .write
+    var focus = false
+    var hiddenSide = Style.defaults.bool(forKey:"sideHidden")
+    var focusVisible:Bool { focus && !showingPage }
+    var showSide:Bool { !focusVisible && !hiddenSide }
+    var previewing:Bool { !focus && mode != .write && active != nil }
+    var ratio:CGFloat = 0.5
+    let canvas = Canvas(), sidebar = Panel(), top = Panel(), rule = Panel(), divider = Grip(), sideRule = Panel()
+    let folderTitle = NSTextField(labelWithString:"")
+    let empty = NSTextField(labelWithString:"")
+    let tabsView = Panel()
+    let tabsScroll = NSScrollView()
+    let modes = NSSegmentedControl()
+#if BLIND
+    let trials = NSSegmentedControl()
+    let trialLabel = NSTextField(labelWithString:"TEST")
+    let trialBadge = NSTextField(labelWithString:"")
+    var badgeTimer:Timer?
+#endif
+    var actions = [NSButton]()
+    var reader:NSTextView?
+    var preview:NSScrollView?
+    var previewDelay:Timer?, saveDelay:Timer?, periodic:Timer?
+    var previewBlocks:[PreviewBlock]?
+    var previewHasTables = false
+    var generation = 0 {
+        didSet { previewBlocks = nil; previewHasTables = false }
+    }
+    var lineNumbersItem:NSMenuItem?
+    var rendering = false, rerender = false
+    var renderStarted = Date.distantPast
+    let previewQueue = DispatchQueue(label:"leaf.markdown",qos:.utility)
+    lazy var renderer = Renderer()
+    var openRequest:URL?
+    var ready = false
+    var isTesting = CommandLine.arguments.contains("--self-test") || Bundle.main.bundleIdentifier?.hasSuffix("Checks") == true
+    var lastWidth:CGFloat = 0
+    var keys:Any?
+    var chord = false
+    let dict = Style.defaults
+    var pendingChanges = false
+    func applicationDidFinishLaunching(_ notification:Notification) {
+        dict.register(defaults:["size":16,"spacing":5,"columns":76])
+        style = Style()
+#if BLIND
+        _ = Painter.shared
+        let home = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Trial Notes",isDirectory:true)
+#elseif METAL_EDITOR
+        let home = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Metal Notes",isDirectory:true)
+#else
+        let home = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Notes",isDirectory:true)
+#endif
+        var folder = home
+#if METAL_EDITOR
+        if isTesting {
+            folder = fm.temporaryDirectory.appendingPathComponent("LeafCheck-"+UUID().uuidString,isDirectory:true)
+            try! fm.createDirectory(at:folder,withIntermediateDirectories:true)
+#if BLIND
+            try! "A test paragraph.\n\n# Next line\n".write(to:folder.appendingPathComponent("Typing.md"),atomically:true,encoding:.utf8)
+#else
+            try! "# Metal input test\n\nStart here.   **Highlight**   =>   !=   ->\n".write(to:folder.appendingPathComponent("Typing.md"),atomically:true,encoding:.utf8)
+#endif
+        }
+#endif
+        if let saved = dict.string(forKey:"folder"), !isTesting, fm.fileExists(atPath:saved) { folder = URL(fileURLWithPath:saved,isDirectory:true) }
+        book = Explorer(folder)
+        book.choose = { [weak self] url in self?.openNote(url) }
+        menus()
+        window = NSWindow(contentRect:NSRect(x:0,y:0,width:1120,height:760),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+        window.titleVisibility = .hidden
+#if DESIGN
+        window.styleMask.insert(.fullSizeContentView)
+#endif
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.delegate = self
+        window.minSize = NSSize(width:680,height:400)
+        window.contentView = canvas
+        window.center()
+        if !isTesting { window.setFrameAutosaveName("LeafMain") }
+        buildUI()
+        let last = dict.string(forKey:"last").map{URL(fileURLWithPath:$0)}
+        var initial = openRequest ?? (isTesting ? nil:last.flatMap{fm.fileExists(atPath:$0.path) ? $0:nil}) ?? book.root.children().first(where:{!$0.folder})?.url
+#if METAL_EDITOR && !BLIND
+        if !isTesting, let data = dict.data(forKey:WorkspaceSession.key) {
+            let selected = loadSession(data)
+            initial = openRequest ?? selected ?? (tabs.isEmpty && last != nil ? initial:nil)
+            if let url = openRequest, !tabs.contains(url.standardizedFileURL) { mode = .write; focus = false }
+        }
+#endif
+        ready = true
+        if let initial { openNote(initial) }
+        if active == nil { refresh() }
+#if METAL_EDITOR && !BLIND
+        restorePages()
+        if !isTesting { DispatchQueue.main.async { [weak self] in self?.offerRecovery() } }
+#endif
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps:true)
+        takeFocus()
+#if METAL_EDITOR
+        if isTesting { DispatchQueue.main.asyncAfter(deadline:.now()+4) { self.test() } }
+#else
+        if isTesting { DispatchQueue.main.asyncAfter(deadline:.now()+3) { self.test() } }
+#endif
+    }
+    func application(_ sender:NSApplication, openFile filename:String) -> Bool {
+        let url = URL(fileURLWithPath:filename)
+        if ready { openNote(url) } else { openRequest = url }
+        return true
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
+    func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply { finishSession() ? .terminateNow:.terminateCancel }
+    private func finishSession() -> Bool {
+        if showingPage { window.makeFirstResponder(nil) }
+        guard flush() else { return false }
+#if METAL_EDITOR && !BLIND
+        saveSession()
+#endif
+        return true
+    }
+    func windowShouldClose(_ sender:NSWindow) -> Bool { finishSession() }
+    func windowDidResignKey(_ notification:Notification) {
+        if active?.dirty == true { startSave() }
+#if METAL_EDITOR && !BLIND
+        currentPage?.cancelRecording()
+        saveSession()
+#endif
+    }
+    func windowDidBecomeKey(_ notification:Notification) {
+        guard ready, !isTesting, !pendingChanges else { return }
+        book.refresh()
+        if !showingPage, let n = active,!n.dirty,n.changedOnDisk(),fm.fileExists(atPath:n.url.path) {
+            openNote(n.url,reload:true)
+        }
+#if METAL_EDITOR && !BLIND
+        reportMissing()
+#endif
+    }
+    @discardableResult
+    func button(_ icon:String,_ tip:String,_ action:Selector,_ parent:NSView) -> NSButton {
+        let b = NSButton(image:NSImage(systemSymbolName:icon,accessibilityDescription:tip)!,target:self,action:action)
+        b.isBordered = false
+        b.imagePosition = .imageOnly
+        b.toolTip = tip
+        b.bezelStyle = .toolbar
+        b.focusRingType = .none
+        b.setAccessibilityLabel(tip)
+        parent.addSubview(b)
+        actions.append(b)
+        return b
+    }
+    func buildUI() {
+        for v in [empty,sidebar,sideRule,top,rule,divider] { canvas.addSubview(v) }
+        canvas.redraw = { [weak self] in self?.arrange() }
+#if METAL_EDITOR && !BLIND
+        canvas.addSubview(findBar)
+        book.tree.menu = FileContextMenu(app:self,url:nil)
+#endif
+        sidebar.addSubview(folderTitle)
+        folderTitle.font = .systemFont(ofSize:11,weight:.semibold)
+        folderTitle.lineBreakMode = .byTruncatingMiddle
+        sidebar.addSubview(book.scroll)
+        empty.alignment = .center
+        empty.font = .systemFont(ofSize:16)
+        empty.stringValue = "⌘N   New note      ·      ⌘O   Open file      ·      ⇧⌘O   Open folder"
+        button("folder", "Open folder  ⇧⌘O", #selector(openFolder),sidebar)
+        button("plus","New note  ⌘N",#selector(newNote),sidebar)
+        button("sidebar.left","Toggle sidebar  ⌘B",#selector(toggleSide),top)
+        button("viewfinder","Focus mode  ⇧⌘F",#selector(toggleFocus),top)
+        button("gearshape","Settings  ⌘,",#selector(settings),top)
+        modes.segmentCount = 3
+        modes.segmentStyle = .separated
+        modes.trackingMode = .selectOne
+        modes.focusRingType = .none
+        modes.target = self
+        modes.action = #selector(changeMode)
+        for (i,s) in ["square.and.pencil","book","rectangle.split.2x1"].enumerated() {
+            let tip = ["Write","Read  ⇧⌘V","Split preview  ⌥⌘V"][i]
+            modes.setImage(NSImage(systemSymbolName:s,accessibilityDescription:tip),forSegment:i)
+            modes.setToolTip(tip,forSegment:i)
+            modes.setWidth(30,forSegment:i)
+        }
+        top.addSubview(modes)
+#if METAL_EDITOR && !BLIND
+        shortcuts.updateTips(self)
+#endif
+#if BLIND
+        installTrials()
+#endif
+        tabsScroll.drawsBackground = false
+        tabsScroll.automaticallyAdjustsContentInsets = false
+        tabsScroll.documentView = tabsView
+        top.addSubview(tabsScroll)
+#if DESIGN
+        buildDesign()
+#endif
+        divider.drag = { [weak self] x in
+            guard let self else { return }
+#if DESIGN
+            let card = self.design.card.frame
+            self.ratio = ((x-card.minX)/max(1,card.width)).clamped(0.25...0.75)
+            self.arrange()
+            return
+#else
+            let left = self.top.frame.minX
+            self.ratio = ((x-left)/(self.canvas.bounds.width-left)).clamped(0.25...0.75)
+            self.arrange()
+#endif
+        }
+        NotificationCenter.default.addObserver(self,selector:#selector(scrollChanged(_:)),name:NSView.boundsDidChangeNotification,object:nil)
+        keys = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
+            guard let self,event.window === self.window else { return event }
+            let flags = event.modifierFlags.intersection([.command,.option,.control,.shift])
+#if METAL_EDITOR && !BLIND
+            if self.currentPage?.handle(event) == true { return nil }
+            if event.keyCode == 53, let e = self.active?.editor, self.window.firstResponder === e, !e.hasMarkedText(), e.collapseCarets() { return nil }
+            if event.keyCode == 53 && !self.findBar.isHidden {
+                self.findBar.dismiss()
+                return nil
+            }
+            if event.keyCode == 48 && (flags == .control || flags == [.control,.shift]) {
+                self.switchTab(flags.contains(.shift) ? -1:1)
+                return nil
+            }
+#endif
+            if self.chord {
+                self.chord = false
+                if event.keyCode == 9 { self.toggleSplit(); return nil }
+                if event.keyCode == 6 { self.toggleFocus(); return nil }
+            }
+            if event.keyCode == 40 && flags == .command {
+                self.chord = true
+                DispatchQueue.main.asyncAfter(deadline:.now()+1.3) { self.chord = false }
+                return nil
+            }
+            if event.keyCode == 53 && self.focusVisible { self.toggleFocus(); return nil }
+            return event
+        }
+    }
+    func refresh() {
+        window.appearance = NSAppearance(named:style.dark ? .darkAqua:.aqua)
+        window.backgroundColor = style.bg
+        window.title = active?.url.lastPathComponent ?? "Leaf"
+        window.representedURL = showingPage ? nil:active?.url
+#if METAL_EDITOR && !BLIND
+        if let currentPage { window.title = currentPage.tab.title }
+#endif
+        canvas.fill(style.bg)
+        top.fill(style.bg)
+        sidebar.fill(style.side)
+        rule.fill(style.line)
+        sideRule.fill(style.line)
+        folderTitle.stringValue = book.root.url.lastPathComponent.uppercased()
+        folderTitle.toolTip = book.root.url.path
+        folderTitle.textColor = style.dim
+        actions.forEach { $0.contentTintColor = style.dim }
+        book.style = style
+        book.refresh()
+        modes.selectedSegment = mode.rawValue
+#if METAL_EDITOR && !BLIND
+        syncWatches()
+#endif
+        modes.selectedSegmentBezelColor = style.theme == 2 ? style.accent : nil
+#if DESIGN
+        refreshDesign()
+#endif
+        empty.textColor = style.dim
+        empty.isHidden = showingPage || active != nil
+        modes.isHidden = showingPage
+        actions[3].isHidden = showingPage
+        top.isHidden = focusVisible
+        sidebar.isHidden = !showSide
+#if !DESIGN
+        sideRule.isHidden = !showSide
+        rule.isHidden = focusVisible
+#endif
+        for kind in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton] {
+            window.standardWindowButton(kind)?.isHidden = focusVisible
+        }
+        active?.scroll.isHidden = showingPage || (previewing && mode == .read)
+        divider.isHidden = showingPage || !previewing || mode != .split
+        if previewing && preview == nil {
+            let view = NSTextView(usingTextLayoutManager:false)
+            view.isEditable = false
+            view.isRichText = true
+            view.isSelectable = true
+            view.textContainerInset = NSSize(width:26,height:24)
+            // Estimated line heights can place wrapped table rows outside
+            // the scrollable document, especially after narrowing a split.
+            view.layoutManager?.allowsNonContiguousLayout = false
+            reader = view
+            let scroll = makeScroll(view)
+            canvas.addSubview(scroll,positioned:.below,relativeTo:divider)
+            scroll.contentView.postsBoundsChangedNotifications = true
+            preview = scroll
+        } else if !previewing && preview != nil {
+            preview?.removeFromSuperview()
+            preview = nil
+            reader = nil
+            generation += 1
+            previewDelay?.invalidate()
+            previewQueue.async { [renderer] in renderer.cache.removeAllObjects() }
+        }
+        preview?.isHidden = showingPage
+        arrange()
+        drawTabs()
+        if !showingPage && previewing { requestPreview(now:true) }
+    }
+    func arrange() {
+#if DESIGN
+        arrangeDesign()
+#else
+        let w = canvas.bounds.width, h = canvas.bounds.height
+        guard w > 0 && h > 0 && actions.count >= 5 else { return }
+        let left:CGFloat = showSide ? min(222,w*0.24):0
+        var header:CGFloat = focusVisible ? 0:42
+#if METAL_EDITOR && !BLIND
+        if !findBar.isHidden {
+            findBar.frame = NSRect(x:left,y:header,width:w-left,height:findBar.barHeight)
+            header += findBar.barHeight
+        }
+#endif
+        let area = w-left
+        sidebar.frame = NSRect(x:0,y:0,width:left,height:h)
+        sideRule.frame = NSRect(x:left-1,y:0,width:1,height:h)
+        folderTitle.frame = NSRect(x:15,y:14,width:max(1,left-87),height:17)
+        actions[0].frame = NSRect(x:left-65,y:8,width:27,height:26)
+        actions[1].frame = NSRect(x:left-35,y:8,width:27,height:26)
+        book.scroll.frame = NSRect(x:5,y:47,width:max(1,left-10),height:max(1,h-47))
+        top.frame = NSRect(x:left,y:0,width:area,height:header)
+        rule.frame = NSRect(x:left,y:header-1,width:area,height:1)
+        actions[2].frame = NSRect(x:8,y:7,width:30,height:28)
+        actions[3].frame = NSRect(x:area-74,y:7,width:30,height:28)
+        actions[4].frame = NSRect(x:area-40,y:7,width:30,height:28)
+        modes.frame = NSRect(x:area-190,y:6,width:108,height:29)
+#if BLIND
+        trials.frame = NSRect(x:area-318,y:6,width:112,height:29)
+        trialLabel.frame = NSRect(x:area-363,y:14,width:43,height:16)
+        trialLabel.isHidden = area < 625
+        trialLabel.textColor = style.dim
+        trialBadge.frame = NSRect(x:(w-104)/2,y:14,width:104,height:27)
+        tabsScroll.frame = NSRect(x:44,y:0,width:max(1,area-(area < 625 ? 368:415)),height:42)
+#else
+        tabsScroll.frame = NSRect(x:44,y:0,width:max(1,area-242),height:42)
+#endif
+        empty.frame = NSRect(x:left,y:h/2,width:area,height:30)
+#if METAL_EDITOR && !BLIND
+        if let currentPage {
+            tabsScroll.frame.size.width = max(1,area-92)
+            currentPage.frame = NSRect(x:left,y:header,width:area,height:max(0,h-header))
+            return
+        }
+#endif
+        let split = previewing && mode == .split
+        let width = split ? (area*ratio).clamped(210...max(210,area-210)).rounded() : area
+        let x = split ? left+width:left
+        if let n = active {
+            let column = floor(("M" as NSString).size(withAttributes:[.font:style.font]).width * CGFloat(style.columns))+12
+            let inset = focus ? max(24,((area-column)/2).rounded()):0
+#if METAL_EDITOR && !BLIND
+            // In focus mode the gutter hangs into the left margin so the column stays centred.
+            n.editor.hideNumbers = focus
+            n.editor.dimOthers = focus
+            let hang = focus ? min(inset,n.editor.textX-5) : 0
+#else
+            let hang:CGFloat = 0
+#endif
+            n.scroll.frame = NSRect(x:left+inset-hang,y:header,width:max(1,width-2*inset+hang),height:h-header)
+            let pad = NSSize(width:focus ? 0:split ? 18:28,height:focus ? max(45,h*0.105):24)
+            if n.editor.textContainerInset != pad { n.editor.textContainerInset = pad }
+        }
+        divider.frame = NSRect(x:x-4,y:header,width:9,height:h-header)
+        if let preview {
+            preview.frame = NSRect(x:x+1,y:header,width:w-x-1,height:h-header)
+            let pad = max(22,(preview.frame.width-760)/2)
+            let inset = NSSize(width:pad,height:24)
+            if reader?.textContainerInset != inset { reader?.textContainerInset = inset }
+            if abs(lastWidth-preview.frame.width) > 2 {
+                lastWidth = preview.frame.width
+                requestPreview()
+            }
+        }
+#endif
+    }
+    func drawTabs() {
+#if DESIGN
+        drawDesignTabs()
+#else
+        tabsView.subviews.forEach { $0.removeFromSuperview() }
+        var x:CGFloat = 0
+        var selected = NSRect.zero
+        var labels = tabs.map { (name:$0.lastPathComponent,tip:$0.path,current:!showingPage && $0 == active?.url,icon:String?.none) }
+#if METAL_EDITOR && !BLIND
+        labels += pages.map { ($0.tab.title,$0.tab.title,$0 === currentPage,$0.tab.symbol) }
+#endif
+        for (i,label) in labels.enumerated() {
+            let isCurrent = label.current
+#if METAL_EDITOR && !BLIND
+            let b = TabButton(title:label.name,target:self,action:#selector(tabClick(_:)))
+#else
+            let b = NSButton(title:label.name,target:self,action:#selector(tabClick(_:)))
+#endif
+            let isPinned = pinnedTab(i)
+            b.isBordered = false
+            b.tag = i
+            b.toolTip = label.tip
+            if let icon = label.icon {
+                b.image = NSImage(systemSymbolName:icon,accessibilityDescription:nil)
+                b.imagePosition = .imageLeading
+                b.imageHugsTitle = true
+            }
+#if METAL_EDITOR && !BLIND
+            if tabs.indices.contains(i) { b.menu = FileContextMenu(app:self,url:tabs[i]) }
+#endif
+            b.font = .systemFont(ofSize:13,weight:isCurrent ? .medium:.regular)
+            b.contentTintColor = isCurrent ? style.fg:style.dim
+            b.lineBreakMode = .byTruncatingMiddle
+            let width = min(label.icon == nil ? 190:226,max(96,b.intrinsicContentSize.width+37))
+            b.frame = NSRect(x:x+6,y:5,width:width-32,height:31)
+            tabsView.addSubview(b)
+#if METAL_EDITOR && !BLIND
+            let closeAction = isPinned ? #selector(unpinClick(_:)):#selector(closeClick(_:))
+#else
+            let closeAction = #selector(closeClick(_:))
+#endif
+            let close = NSButton(image:NSImage(systemSymbolName:isPinned ? "pin.fill":"xmark",accessibilityDescription:isPinned ? "Unpin":"Close")!,target:self,action:closeAction)
+            close.isBordered = false
+            close.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:9,weight:.medium)
+            close.contentTintColor = isPinned ? style.accent:style.dim
+            close.tag = i
+            close.toolTip = (isPinned ? "Unpin ":"Close ")+label.name
+            close.frame = NSRect(x:x+width-24,y:12,width:17,height:17)
+            tabsView.addSubview(close)
+            if isCurrent {
+                let v = Panel(frame:NSRect(x:x,y:39,width:width,height:2))
+                v.fill(style.accent)
+                tabsView.addSubview(v)
+                selected = NSRect(x:x,y:0,width:width,height:41)
+            }
+            x += width
+        }
+        tabsView.frame = NSRect(x:0,y:0,width:max(x,tabsScroll.bounds.width),height:42)
+        tabsView.scrollToVisible(selected)
+#endif
+    }
+}

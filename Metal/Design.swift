@@ -1,0 +1,459 @@
+#if DESIGN
+import AppKit
+
+// The Leaf Metal Design look: one tinted chrome colour for the window, the
+// note in a rounded card, and tabs as a vertical list in the sidebar.
+
+// Draws the card's hairline over the content. The content views round their
+// own corners, because the chrome behind them is translucent.
+final class CardFrame: NSView {
+    var hairline = NSColor.white
+    let radius:CGFloat = 10
+    override var isFlipped:Bool { true }
+    override func hitTest(_ point:NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect:NSRect) {
+        let inner = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:radius,yRadius:radius)
+        hairline.setStroke()
+        inner.lineWidth = 1
+        inner.stroke()
+    }
+}
+
+// A sidebar row with a rounded highlight on hover and for the current tab.
+final class HoverRow: Panel {
+    var button:TabButton?
+    var accessory:NSButton?
+    var current = false, keepAccessory = false
+    var tint = NSColor.white
+    private var area:NSTrackingArea?
+    func paint(_ hover:Bool) {
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
+        layer?.backgroundColor = tint.withAlphaComponent(current ? 0.11:hover ? 0.055:0).cgColor
+        accessory?.isHidden = !(hover || keepAccessory)
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        area = NSTrackingArea(rect:.zero,options:[.mouseEnteredAndExited,.activeInKeyWindow,.inVisibleRect],owner:self)
+        addTrackingArea(area!)
+    }
+    override func mouseEntered(with event:NSEvent) { paint(true) }
+    override func mouseExited(with event:NSEvent) { paint(false) }
+}
+
+final class DesignParts {
+    let card = Panel(), frame = CardFrame(), title = NSTextField(labelWithString:"")
+    let search = NSButton(title:"",target:nil,action:nil)
+    let section = NSTextField(labelWithString:"Tabs")
+    let searchBox = Panel(), searchIcon = NSImageView(), searchLabel = NSTextField(labelWithString:"Search notes")
+}
+
+extension App {
+    // The sidebar and header use the editor's background colour.
+    var chrome:NSColor { style.bg }
+    // Round the corners of a content view where it meets a corner of the card.
+    private func fit(_ view:NSView?,_ card:NSRect) {
+        guard let view else { return }
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
+        let f = view.frame
+        let l = abs(f.minX-card.minX) < 1, r = abs(f.maxX-card.maxX) < 1
+        var t = abs(f.minY-card.minY) < 1, b = abs(f.maxY-card.maxY) < 1
+        if !view.isFlipped { swap(&t,&b) }
+        var corners:CACornerMask = []
+        if !focusVisible {
+            if l && t { corners.insert(.layerMinXMinYCorner) }
+            if r && t { corners.insert(.layerMaxXMinYCorner) }
+            if l && b { corners.insert(.layerMinXMaxYCorner) }
+            if r && b { corners.insert(.layerMaxXMaxYCorner) }
+        }
+        layer.cornerRadius = corners.isEmpty ? 0:design.frame.radius
+        layer.cornerCurve = .continuous
+        layer.maskedCorners = corners
+        layer.masksToBounds = !corners.isEmpty
+    }
+    var tabRows:Int { tabCount+1 }
+    private var hasPinDivider:Bool { !pinned.isEmpty && pinned.count < tabCount }
+    private var tabListHeight:CGFloat { CGFloat(tabRows)*32+(hasPinDivider ? 11:0) }
+
+    func buildDesign() {
+        let d = design
+        canvas.addSubview(d.card,positioned:.below,relativeTo:nil)
+        canvas.addSubview(d.frame)
+        d.frame.wantsLayer = true
+        d.frame.layer?.zPosition = 50
+        d.title.font = .systemFont(ofSize:13,weight:.semibold)
+        d.title.lineBreakMode = .byTruncatingMiddle
+        top.addSubview(d.title)
+        d.searchBox.wantsLayer = true
+        d.searchBox.layer?.cornerRadius = 8
+        d.searchBox.layer?.cornerCurve = .continuous
+        d.searchIcon.image = NSImage(systemSymbolName:"magnifyingglass",accessibilityDescription:nil)
+        d.searchIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:12.5,weight:.medium)
+        d.searchLabel.font = .systemFont(ofSize:13)
+        d.search.target = self
+        d.search.action = #selector(quickOpen)
+        d.search.isBordered = false
+        d.search.isTransparent = true
+        d.search.focusRingType = .none
+        d.search.toolTip = "Quick Open  ⌘P"
+        d.search.setAccessibilityLabel("Search notes")
+        for v in [d.searchIcon,d.searchLabel,d.search] as [NSView] { d.searchBox.addSubview(v) }
+        sidebar.addSubview(d.searchBox)
+        d.section.font = .systemFont(ofSize:11,weight:.semibold)
+        sidebar.addSubview(d.section)
+        sidebar.addSubview(tabsScroll)
+        tabsScroll.hasVerticalScroller = true
+        tabsScroll.autohidesScrollers = true
+        tabsScroll.scrollerStyle = .overlay
+        folderTitle.font = .systemFont(ofSize:11,weight:.semibold)
+        modes.segmentStyle = .automatic
+        for b in actions { b.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:14,weight:.medium) }
+        window.isMovableByWindowBackground = true
+    }
+    func refreshDesign() {
+        let d = design, c = chrome
+        window.backgroundColor = c
+        canvas.fill(c)
+        modes.selectedSegmentBezelColor = style.fg.withAlphaComponent(0.28)
+        top.fill(.clear)
+        sidebar.fill(.clear)
+        rule.isHidden = true
+        sideRule.isHidden = true
+        d.card.fill(style.bg)
+        d.card.layer?.cornerRadius = d.frame.radius
+        d.card.layer?.cornerCurve = .continuous
+        d.card.isHidden = focusVisible
+        d.frame.hairline = style.fg.withAlphaComponent(style.dark ? 0.10:0.14)
+        d.frame.isHidden = focusVisible
+        d.frame.needsDisplay = true
+        d.title.stringValue = window.title
+        d.title.textColor = style.fg.withAlphaComponent(0.85)
+        d.searchBox.layer?.backgroundColor = style.fg.withAlphaComponent(0.07).cgColor
+        d.searchIcon.contentTintColor = style.dim
+        d.searchLabel.textColor = style.dim
+        d.section.textColor = style.dim
+        folderTitle.stringValue = book.root.url.lastPathComponent
+        book.rowInset = 0
+        book.textDrop = 2
+        book.rowColor = style.fg.withAlphaComponent(0.10)
+    }
+    func arrangeDesign() {
+        let w = canvas.bounds.width, h = canvas.bounds.height
+        guard w > 0 && h > 0 && actions.count >= 5 else { return }
+        let d = design
+        let margin:CGFloat = focusVisible ? 0:6
+        let left:CGFloat = showSide ? min(250,max(196,w*0.22)).rounded():0
+
+        // Window buttons: inset from the corner and centred in the header,
+        // with the system's own spacing between them.
+        let header:CGFloat = focusVisible ? 0:44, centre:CGFloat = 22, cy = centre-14
+        var lights:CGFloat = 78
+        if let close = window.standardWindowButton(.closeButton), let mini = window.standardWindowButton(.miniaturizeButton),
+           let zoom = window.standardWindowButton(.zoomButton), let bar = close.superview {
+            let step = mini.frame.minX-close.frame.minX
+            for (i,b) in [close,mini,zoom].enumerated() {
+                b.setFrameOrigin(NSPoint(x:18+CGFloat(i)*step,y:max(0,bar.bounds.height-centre-b.frame.height/2)))
+            }
+            lights = zoom.frame.maxX
+        }
+        let cardX = showSide ? left:margin
+        let card = NSRect(x:cardX,y:header,width:max(1,w-cardX-margin),height:max(1,h-header-margin))
+        // Sidebar: toggle, search, tabs, then the folder tree.
+        sidebar.frame = NSRect(x:0,y:0,width:left,height:h)
+        let toggle = actions[2], host:NSView = showSide ? sidebar:top
+        if toggle.superview !== host { host.addSubview(toggle) }
+        toggle.frame = showSide ? NSRect(x:left-35,y:cy,width:30,height:28):NSRect(x:lights+10,y:cy,width:30,height:28)
+        let inner = max(1,left-20)
+        d.searchBox.frame = NSRect(x:10,y:header+4,width:inner,height:32)
+        d.searchIcon.frame = NSRect(x:10,y:8,width:16,height:16)
+        d.searchLabel.frame = NSRect(x:33,y:8,width:max(1,inner-41),height:17)
+        d.search.frame = d.searchBox.bounds
+        d.section.frame = NSRect(x:19,y:header+52,width:inner-20,height:15)
+        let listTop:CGFloat = header+73, room = max(64,h-listTop-8)
+        let tabsHeight = min(tabListHeight,(room*0.5).rounded())
+        tabsScroll.frame = NSRect(x:10,y:listTop,width:inner,height:tabsHeight)
+        let filesTop = listTop+tabsHeight+18
+        folderTitle.frame = NSRect(x:19,y:filesTop,width:max(1,left-96),height:15)
+        // The glyphs are centred in their buttons, so the frames overhang the
+        // rows' right edge by the glyph's margin.
+        actions[0].frame = NSRect(x:left-58,y:filesTop-6,width:26,height:26)
+        actions[1].frame = NSRect(x:left-31,y:filesTop-6,width:26,height:26)
+        book.scroll.frame = NSRect(x:10,y:filesTop+24,width:inner,height:max(1,h-filesTop-32))
+        // Header: title on the left, view controls on the right.
+        let topX = showSide ? left:0, area = w-topX
+        top.frame = NSRect(x:topX,y:0,width:area,height:header)
+        actions[4].frame = NSRect(x:area-margin-32,y:cy,width:30,height:28)
+        actions[3].frame = NSRect(x:area-margin-66,y:cy,width:30,height:28)
+        // No view switcher in this design. The menu and shortcuts change the view.
+        modes.isHidden = true
+        let titleX:CGFloat = showSide ? 8:lights+50
+        d.title.frame = NSRect(x:titleX,y:centre-8.5,width:max(1,area-titleX-(showingPage ? 60:96)),height:17)
+        d.card.frame = card
+        d.frame.frame = card
+        empty.frame = NSRect(x:card.minX,y:card.midY-15,width:card.width,height:30)
+        let y = card.minY
+        if !findBar.isHidden {
+            // The find bar floats over the top right corner, so opening it
+            // does not move the text.
+            let width = min(500,max(300,card.width-36))
+            findBar.frame = NSRect(x:card.maxX-width-18,y:card.minY+12,width:width,height:findBar.barHeight)
+        }
+        let height = max(1,card.maxY-y)
+        if let currentPage {
+            currentPage.frame = NSRect(x:card.minX,y:y,width:card.width,height:height)
+            fit(currentPage,card)
+            return
+        }
+        defer { fit(active?.scroll,card); fit(preview,card) }
+        let split = previewing && mode == .split
+        let width = split ? (card.width*ratio).clamped(210...max(210,card.width-210)).rounded():card.width
+        let x = split ? card.minX+width:card.minX
+        if let n = active {
+            let column = floor(("M" as NSString).size(withAttributes:[.font:style.font]).width*CGFloat(style.columns))+12
+            let inset = focus ? max(24,((card.width-column)/2).rounded()):0
+            n.editor.hideNumbers = focus
+            n.editor.dimOthers = focus
+            let hang = focus ? min(inset,n.editor.textX-5):0
+            n.scroll.frame = NSRect(x:card.minX+inset-hang,y:y,width:max(1,width-2*inset+hang),height:height)
+            let pad = NSSize(width:focus ? 0:split ? 18:28,height:focus ? max(45,h*0.105):24)
+            if n.editor.textContainerInset != pad { n.editor.textContainerInset = pad }
+        }
+        divider.frame = NSRect(x:x-4,y:y,width:9,height:height)
+        if let preview {
+            preview.frame = NSRect(x:x+1,y:y,width:max(1,card.maxX-x-1),height:height)
+            let pad = max(22,(preview.frame.width-760)/2)
+            let inset = NSSize(width:pad,height:24)
+            if reader?.textContainerInset != inset { reader?.textContainerInset = inset }
+            if abs(lastWidth-preview.frame.width) > 2 {
+                lastWidth = preview.frame.width
+                requestPreview()
+            }
+        }
+    }
+    // Tabs as rows: pinned first, a hairline, the rest, then New Note.
+    func drawDesignTabs() {
+        arrangeDesign()
+        tabsView.subviews.forEach { $0.removeFromSuperview() }
+        let width = max(1,tabsScroll.bounds.width)
+        var y:CGFloat = 0
+        var selected = NSRect.zero
+        var labels = tabs.map { (name:$0.deletingPathExtension().lastPathComponent,tip:$0.path,current:!showingPage && $0 == active?.url,icon:"doc.text") }
+        labels += pages.map { ($0.tab.title,$0.tab.title,$0 === currentPage,$0.tab.symbol) }
+        func row(_ name:String,_ icon:String,_ current:Bool,_ action:Selector,_ tag:Int) -> HoverRow {
+            let r = HoverRow(frame:NSRect(x:0,y:y,width:width,height:30))
+            r.current = current
+            r.tint = style.fg
+            let image = NSImageView(frame:NSRect(x:9,y:7,width:16,height:16))
+            image.image = NSImage(systemSymbolName:icon,accessibilityDescription:nil)
+            image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:12.5,weight:.medium)
+            image.contentTintColor = current ? style.accent:style.dim
+            r.addSubview(image)
+            let b = TabButton(title:name,target:self,action:action)
+            b.isBordered = false
+            b.tag = tag
+            b.alignment = .left
+            b.font = .systemFont(ofSize:13,weight:current ? .medium:.regular)
+            b.contentTintColor = current ? style.fg:style.fg.withAlphaComponent(0.72)
+            b.lineBreakMode = .byTruncatingTail
+            b.frame = NSRect(x:31,y:4,width:max(1,width-31-28),height:22)
+            r.addSubview(b)
+            r.button = b
+            tabsView.addSubview(r)
+            return r
+        }
+        for (i,label) in labels.enumerated() {
+            let isPinned = pinnedTab(i)
+            let r = row(label.name,isPinned ? "pin.fill":label.icon,label.current,#selector(tabClick(_:)),i)
+            r.button?.toolTip = label.tip
+            if tabs.indices.contains(i) {
+                r.button?.menu = FileContextMenu(app:self,url:tabs[i])
+                r.menu = r.button?.menu
+            }
+            let close = NSButton(image:NSImage(systemSymbolName:"xmark",accessibilityDescription:"Close")!,target:self,action:#selector(closeClick(_:)))
+            close.isBordered = false
+            close.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:9,weight:.semibold)
+            close.contentTintColor = style.dim
+            close.tag = i
+            close.toolTip = "Close "+label.name
+            close.frame = NSRect(x:width-25,y:6,width:18,height:18)
+            r.addSubview(close)
+            r.accessory = close
+            r.paint(false)
+            if label.current { selected = r.frame }
+            y += 32
+            if hasPinDivider && i == pinned.count-1 {
+                let line = Panel(frame:NSRect(x:9,y:y+3,width:max(1,width-18),height:1))
+                line.fill(style.fg.withAlphaComponent(0.10))
+                tabsView.addSubview(line)
+                y += 11
+            }
+        }
+        let add = row("New Note","plus",false,#selector(newNote),Int.max)
+        add.button?.contentTintColor = style.dim
+        add.paint(false)
+        y += 32
+        tabsView.frame = NSRect(x:0,y:0,width:width,height:max(y,tabsScroll.bounds.height))
+        if selected != .zero { tabsView.scrollToVisible(selected) }
+    }
+}
+
+// The command palette: a borderless, blurred panel for Quick Open and Find in Folder.
+final class CommandPanel: NSPanel {
+    override var canBecomeKey:Bool { true }
+}
+
+extension Picker {
+    private static func roundedMask(_ radius:CGFloat) -> NSImage {
+        let side = radius*2+1
+        let image = NSImage(size:NSSize(width:side,height:side),flipped:false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect:rect,xRadius:radius,yRadius:radius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top:radius,left:radius,bottom:radius,right:radius)
+        image.resizingMode = .stretch
+        return image
+    }
+    func designLayout(_ scroll:NSScrollView) {
+        let style = Style(), deep = contents != nil
+        let size = NSSize(width:deep ? 740:660,height:deep ? 520:440), radius:CGFloat = 18
+        panel.setContentSize(size)
+        if let host {
+            // Upper part of the main window, like a browser's command bar.
+            let f = host.frame
+            panel.setFrameOrigin(NSPoint(x:(f.midX-size.width/2).rounded(),y:(f.maxY-size.height-max(70,f.height*0.14)).rounded()))
+        } else { panel.center() }
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.isMovableByWindowBackground = true
+        let root = Panel(frame:NSRect(origin:.zero,size:size))
+        let blur = NSVisualEffectView(frame:root.bounds)
+        blur.material = .hudWindow
+        blur.blendingMode = .behindWindow
+        blur.state = .active
+        blur.maskImage = Self.roundedMask(radius)
+        root.addSubview(blur)
+        let tint = Panel(frame:root.bounds)
+        tint.fill(style.bg.withAlphaComponent(0.8))
+        tint.layer?.cornerRadius = radius
+        tint.layer?.cornerCurve = .continuous
+        tint.layer?.borderWidth = 1
+        tint.layer?.borderColor = style.fg.withAlphaComponent(0.14).cgColor
+        root.addSubview(tint)
+        let w = size.width, h = size.height
+        let icon = NSImageView(frame:NSRect(x:22,y:22,width:22,height:22))
+        icon.image = NSImage(systemSymbolName:"magnifyingglass",accessibilityDescription:nil)
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:17,weight:.medium)
+        icon.contentTintColor = style.dim
+        root.addSubview(icon)
+        field.frame = NSRect(x:56,y:18,width:w-78,height:30)
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize:22)
+        field.textColor = style.fg
+        field.placeholderAttributedString = NSAttributedString(string:deep ? "Search in notes":"Search notes",
+            attributes:[.font:NSFont.systemFont(ofSize:22),.foregroundColor:style.dim.withAlphaComponent(0.7)])
+        root.addSubview(field)
+        let header = NSTextField(labelWithString:deep ? "Find in Folder":"Notes")
+        header.font = .systemFont(ofSize:12.5,weight:.medium)
+        header.textColor = style.dim
+        header.frame = NSRect(x:20,y:68,width:w-40,height:16)
+        root.addSubview(header)
+        status = header
+        scroll.frame = NSRect(x:8,y:92,width:w-16,height:h-92-56)
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.borderType = .noBorder
+        table.backgroundColor = .clear
+        table.style = .plain
+        table.rowHeight = deep ? 56:40
+        table.intercellSpacing = .zero
+        table.gridStyleMask = []
+        table.focusRingType = .none
+        table.tableColumns[0].width = w-16
+        table.action = #selector(confirm)
+        root.addSubview(scroll)
+        // Key hints in the bottom corners.
+        func keycap(_ text:String,_ x:CGFloat,_ parent:NSView,_ y:CGFloat) -> CGFloat {
+            let label = NSTextField(labelWithString:text)
+            label.font = .systemFont(ofSize:11.5,weight:.medium)
+            label.textColor = style.dim
+            label.alignment = .center
+            let width = max(22,label.intrinsicContentSize.width+10)
+            let cap = Panel(frame:NSRect(x:x,y:y,width:width,height:20))
+            cap.fill(style.fg.withAlphaComponent(0.10))
+            cap.layer?.cornerRadius = 5
+            label.frame = NSRect(x:0,y:3,width:width,height:15)
+            cap.addSubview(label)
+            parent.addSubview(cap)
+            return width
+        }
+        func caption(_ text:String,_ x:CGFloat,_ parent:NSView,_ y:CGFloat,_ color:NSColor) -> CGFloat {
+            let label = NSTextField(labelWithString:text)
+            label.font = .systemFont(ofSize:13,weight:.medium)
+            label.textColor = color
+            let width = ceil(label.intrinsicContentSize.width)+4
+            label.frame = NSRect(x:x,y:y,width:width,height:17)
+            parent.addSubview(label)
+            return width
+        }
+        let pill = Panel(frame:NSRect(x:w-12-104,y:h-12-34,width:104,height:34))
+        pill.fill(style.fg.withAlphaComponent(0.07))
+        pill.layer?.cornerRadius = 17
+        pill.layer?.borderWidth = 1
+        pill.layer?.borderColor = style.fg.withAlphaComponent(0.10).cgColor
+        var x:CGFloat = 16
+        x += caption("Open",x,pill,8,style.fg)+9
+        x += keycap("↩",x,pill,7)+12
+        pill.frame = NSRect(x:w-12-x,y:h-12-34,width:x,height:34)
+        root.addSubview(pill)
+        var left:CGFloat = 20
+        left += keycap("↑↓",left,root,h-12-27)+7
+        left += caption("Navigate",left,root,h-12-26,style.dim)+16
+        left += keycap("esc",left,root,h-12-27)+7
+        _ = caption("Close",left,root,h-12-26,style.dim)
+        panel.contentView = root
+        panel.invalidateShadow()
+    }
+    func designCell(_ row:Int,width:CGFloat) -> NSView {
+        let style = Style()
+        let url = matches[row], path = String(url.path.dropFirst(base.count))
+        let folder = (path as NSString).deletingLastPathComponent
+        let name = url.deletingPathExtension().lastPathComponent
+        let deep = contents != nil, height:CGFloat = deep ? 56:40
+        let cell = Panel(frame:NSRect(x:0,y:0,width:width,height:height))
+        let icon = NSImageView(frame:NSRect(x:14,y:(height-18)/2,width:18,height:18))
+        icon.image = NSImage(systemSymbolName:"doc.text",accessibilityDescription:nil)
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:14,weight:.medium)
+        icon.contentTintColor = style.fg.withAlphaComponent(0.8)
+        cell.addSubview(icon)
+        let title = NSMutableAttributedString(string:name,attributes:[.font:NSFont.systemFont(ofSize:15),.foregroundColor:style.fg])
+        var detail = folder
+        if deep, contents!.hits.indices.contains(row) { detail = path+"  ·  line "+String(contents!.hits[row].line) }
+        if !detail.isEmpty {
+            title.append(NSAttributedString(string:"   "+detail,attributes:[.font:NSFont.systemFont(ofSize:14),.foregroundColor:style.dim]))
+        }
+        let label = NSTextField(labelWithAttributedString:title)
+        label.lineBreakMode = .byTruncatingTail
+        label.frame = NSRect(x:44,y:deep ? 8:10,width:max(1,width-60),height:20)
+        cell.addSubview(label)
+        if deep, contents!.hits.indices.contains(row) {
+            let sample = NSTextField(labelWithString:contents!.hits[row].snippet)
+            sample.font = .systemFont(ofSize:13)
+            sample.textColor = style.dim
+            sample.lineBreakMode = .byTruncatingTail
+            sample.frame = NSRect(x:44,y:29,width:max(1,width-60),height:18)
+            cell.addSubview(sample)
+        }
+        return cell
+    }
+}
+#endif

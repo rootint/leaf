@@ -1,0 +1,116 @@
+# Leaf Metal
+
+[Leaf Metal.app](../Leaf%20Metal.app) is a separate build with its own preferences and default folder, [Metal Notes](../Metal%20Notes). Open any Markdown folder with ⇧⌘O. Avoid editing the same file in both versions at once. The original Leaf.app still uses TextKit 2.
+
+## Try it
+
+- Start in the source editor with Comic Code Ligatures. ⌘, changes the font, weight, size, line height, ligatures, line numbers, theme and focus width. Weight lists the upright faces installed for the chosen family. Line height is a multiple of the font's natural line height, from 1.0 to 2.5.
+- Theme → RandoM uses the colours of the RandoM Sublime Text colour scheme: a colour per heading level, emphasis colours with dim markers, bold and italic faces, a current-line highlight and a neutral selection. Graphite and Paper keep their original colours. [Markdown test.md](../Metal%20Notes/Markdown%20test.md) exercises each Markdown feature in the source and the preview.
+- ⌥⌘L or View → Line Numbers shows or hides the gutter. Wrapped rows have no number, and the current line is brighter. In focus mode the numbers sit in the left margin.
+- Use ⇧⌘F for a centered writing column and Escape to return. ⌃⌘F toggles native full screen.
+- ⇧⌘V shows reading view. ⌥⌘V splits the window. Preview is a separate AppKit text view and supports Markdown tables and local images.
+- Autosave waits for a 1.5-second typing pause, with a 10-second limit during continuous typing. Changing windows, switching notes, closing and quitting still trigger saves. ⌘S saves immediately.
+- For a timing comparison, try View → Sync Metal to Display on and off. This setting changes the Metal layer's displaySyncEnabled flag. Sync begins enabled. Disabling sync can allow tearing, and macOS may still synchronize the composited window.
+## Session and navigation
+
+Leaf saves your tab order, active note, selections, scroll positions, split width, view mode and focus mode when the window loses focus or you quit. It skips missing files and loads the other tabs as you select them. A session stores paths, pinned tabs and view state. Undo history does not survive a restart. Wrapped lines can shift slightly when the window size or font changes.
+
+Right-click in the editor for clipboard and Markdown commands. Right-click a tab or a sidebar item to rename, duplicate, move or trash it, reveal it in Finder or copy its path. The sidebar menu also creates notes and folders. Open tabs follow a renamed or moved file, including files inside a renamed folder. Leaf saves the active note before any of these operations.
+
+Drag a tab to reorder it. Middle-click a tab to close it. **Pin Tab** in the tab menu moves a tab to the start of the strip and replaces its close button with a pin. Click the pin to unpin. Close Other Tabs keeps pinned tabs.
+
+### Changes made outside Leaf
+
+Leaf watches the workspace folder and every open file. The sidebar updates when files appear or disappear. A note without unsaved edits reloads when another app changes its file. A note with unsaved edits keeps its text. A file renamed or moved in Finder keeps its tab. If a file is deleted, Leaf asks whether to keep the note and save it again, or close the tab.
+
+### Crash recovery
+
+While a note has unsaved edits, Leaf writes a snapshot to `~/Library/Application Support/<bundle id>/Recovery` half a second after you stop typing, and at least every three seconds while you type. A successful save deletes the snapshot. After a crash or a forced quit, Leaf offers to recover each snapshot on the next launch. Recovery replaces the note's text as one edit that you can undo.
+
+## Default shortcuts
+
+Use ⌘, for **Settings** or ⌥⌘, for **Keyboard Shortcuts**. Both open as searchable tabs alongside your notes. Use ⌘F to focus the search field, Control-Tab to cycle tabs, and ⌘W to close the selected tab. Leaf remembers open settings tabs across restarts. Switches and menus save immediately. For numeric settings press Return or leave the field to save.
+
+Click a shortcut and press a combination containing Command or Control. Escape cancels recording. If a shortcut conflicts with another command, Leaf shows its name. The × button clears a binding and the curved arrow restores its default. Search for “modified” to find custom bindings. Reset All asks for confirmation before restoring every default. The Markdown menu lists formatting commands.
+
+| Keys | Action |
+| --- | --- |
+| ⌘P | Quick Open by name |
+| ⌘F / ⌥⌘F | Find in the source / find and replace |
+| ⌘G / ⇧⌘G | Next / previous match |
+| ⇧⌥⌘F | Find in Folder |
+| ⌃Tab / ⌃⇧Tab | Next / previous tab |
+| ⇧⌘] / ⇧⌘[ | Next / previous tab |
+| ⌘1 through ⌘8 / ⌘9 | First eight tabs / last tab |
+| ⇧⌘T | Reopen a closed tab in this session |
+| ⌘D | Select the word at the cursor, then add the next occurrence as another selection |
+| ⌃G | Go to a line, or to line:column |
+| ⌃⌘↑ / ⌃⌘↓ | Move the current or selected lines up / down |
+| ⇧⌘D | Duplicate the line, or the selection if there is one |
+| ⇧⌘K / ⌘L | Delete the line / select the line. Repeat ⌘L to extend by a line. |
+| ⌥⌘B / ⌘I / ⇧⌘X | Bold / italic / strikethrough |
+| ⌥⌘E / ⌥⌘C | Inline code / code block |
+| ⌥⌘K | Insert a link around the selected text. Uses a web URL from the clipboard when available. |
+| ⇧⌘H / ⌥⌘U | Cycle heading level / toggle block quote |
+| ⇧⌘8 / ⇧⌘7 / ⇧⌘9 | Bullet list / numbered list / task list |
+| ⌘Return | Toggle a checkbox, or create a task on a plain line |
+| ⌘] / ⌘[ | Indent / outdent |
+| ⌥⌘T | Insert a two-column Markdown table |
+| ⌃⌘V | Paste a clipboard image as a local PNG |
+
+Find highlights all matches. Use **Aa** to match case and **W** for whole words. Return and Shift-Return navigate from the search field. Tab moves between the query and replacement fields. Escape closes the bar. Replace All changes only the current note and can be undone in one step. Search and replacement text are literal.
+
+Find in Folder searches supported text files on demand, including the current draft. It shows the first 1,000 matches with line numbers. Hidden files and package contents are skipped. Use the arrow keys and Return, or double-click a result.
+
+## Multiple cursors
+
+⌘D selects the word at the cursor. Each further ⌘D adds the next exact match of the selection and wraps at the end of the note. Option-click adds a cursor, and Option-click on an existing cursor removes it. Typing, deletion, cursor movement, Return, Tab, cut, copy, paste and the Markdown commands apply to every cursor. An edit at several cursors is one undo step. Pasting text with one line per cursor gives each cursor its own line. Escape or a plain click returns to one cursor. Text composition with an input method uses one cursor.
+
+Continuous typing forms one undo step per word, and a run of deletions forms one step. A run ends after a pause of 2.5 seconds, a cursor move, a line break, a paste or any command.
+
+## Writing
+
+- Return continues list markers, numbered items, unchecked tasks, quotes and indentation. Return on an empty marker exits that level. Code fences suppress list continuation.
+- Tab and Shift-Tab indent and outdent lists or selected lines. In tables with leading and trailing pipes they move between cells, skipping the alignment row. Tab on the final cell adds a row.
+- Typing a bracket, double quote or backtick can surround the selection or start a pair. Backspace between matching delimiters removes the pair.
+- Pasting a clipboard image saves a PNG in an Attachments folder next to the note and inserts a relative Markdown link. Ordinary ⌘V prefers text when both are available. Undoing the link keeps the image on disk.
+
+## Architecture
+
+AppKit handles the window, menus, keyboard input methods, tabs, file tree and preview. The writing surface is a custom NSView conforming to NSTextInputClient. Two Fenwick trees index paragraph UTF-16 lengths and wrapped row counts. Edits inside a paragraph update the corresponding entries. Line insertion and removal rebuild the indexes. Code fence state propagates until unchanged. The cache keeps recently shaped paragraphs, with estimated heights for unvisited wraps.
+
+Core Text shapes each visible paragraph. The renderer rasterizes glyphs on demand, reuses their atlas entries across tabs, and submits batched Metal quads for selections, text and cursor. Drawing runs on demand. A new frame supersedes pending updates while the previous command is executing. The shader is bundled and compiled by macOS at runtime.
+
+Preview parses the whole Markdown snapshot on a background queue to resolve references and code fences. It compares top-level blocks with the last displayed snapshot and replaces the changed span, keeping the surrounding text, tables and images in place. A table is updated as one block. The preview lays out table rows before synchronizing scroll positions. The first render, width changes and edits affecting many blocks can take longer than a local text edit.
+
+This is an experimental editor. Mixed-direction text selection, unusual input methods and very long unbroken paragraphs need broader testing. Wrapping estimates may shift the scroll thumb while exploring new areas. Preview scroll follows the editor approximately. Undo history is bounded. The memory footprint includes Metal textures and can spike during use.
+
+## Local builds and tests
+
+For functional checks of session restoration, Markdown editing, search and undo, run `./build-metal.sh --check-features` and open Leaf Feature Checks.app. It uses disposable notes and writes [FeatureCheck.log](../FeatureCheck.log).
+
+Run from the textapp directory with Xcode selected.
+
+```sh
+./build-metal.sh
+./build-metal.sh --check
+open 'Leaf Metal Checks.app'
+```
+
+The test app starts with a disposable note, exercises input, undo, autosave, focus, split view and a 10,000-line file, then exits. [MetalCheck.log](../MetalCheck.log) records the sample counts, timings and process footprint. The original Leaf uses a different redraw benchmark, so the numbers cannot be compared directly.
+
+Timestamps start immediately before programmatic insertion. The submission metric measures the synchronous call. The display metric uses Metal's drawable presentation callback where a timestamp is available. Neither metric measures a physical keystroke. Fewer presented samples than insertions mean some timestamps were unavailable.
+
+For a separate random edit test, run `swiftc -O Metal/Buffer.swift Tests/main.swift -o /tmp/LeafBufferTest && /tmp/LeafBufferTest`.
+
+
+To check incremental preview, scrolling through wrapped tables at different widths, and local images without opening a window, run from the project directory.
+
+```sh
+swiftc -D METAL_EDITOR -O -import-objc-header Sources/Markdown.h Sources/Syntax.swift Sources/Editor.swift Sources/Preview.swift Tests/PreviewTests.swift -lcmark-gfm -o /tmp/LeafPreviewTests
+/tmp/LeafPreviewTests
+```
+
+## Leaf Metal Design
+
+`./build-design.sh` builds **Leaf Metal Design.app** from the same sources with the `DESIGN` flag. Features, shortcuts and file handling are identical to Leaf Metal. Only the window layout differs: the window uses one tinted chrome colour, the note sits in a rounded card, and tabs are a vertical list in the sidebar above the folder tree, with pinned tabs first. The search field opens Quick Open. Hiding the sidebar also hides the tabs; Control-Tab and ⌘1–9 still switch. The layout code is in `Metal/Design.swift`. The app has its own settings domain, `local.textapp.LeafMetalDesign`.
