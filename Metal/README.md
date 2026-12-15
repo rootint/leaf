@@ -12,6 +12,14 @@
 - ⇧⌘V shows reading view. ⌥⌘V splits the window. Preview is a separate AppKit text view and supports Markdown tables and local images.
 - Autosave waits for a 1.5-second typing pause, with a 10-second limit during continuous typing. Changing windows, switching notes, closing and quitting still trigger saves. ⌘S saves immediately.
 - For a timing comparison, try View → Sync Metal to Display on and off. This setting changes the Metal layer's displaySyncEnabled flag. Sync begins enabled. Disabling sync can allow tearing, and macOS may still synchronize the composited window.
+## Writing tools
+
+- **⇧⌘P** opens the command palette. Search by command or menu name, move with the arrows and press Return. Escape cancels. It reads the current menu and shortcuts only when opened.
+- **⇧⌘N** creates a blank window with an untitled draft. It has no workspace or folder tree. Use ⌘S to choose where to save, or ⇧⌘O to attach a folder. The original workspace keeps its own session. Secondary windows ask about unsaved drafts on close and do not reopen automatically.
+- **Wiki links** use `[[Another note]]`. Type `[[`, filter the suggestions and accept with Tab or Return. Escape dismisses suggestions. Click in preview or ⌘Click in source to open the note. Use `[[Another note|label]]` for custom display text. A folderless window suggests its open tabs.
+- **Math** renders in both preview modes. Use `$x^2$` or `\(x^2\)` inline, and `$$\frac{a}{b}$$` or `\[\frac{a}{b}\]` for display equations on their own lines. Leaf sends a restricted set of math commands to `/Library/TeX/texbin/pdflatex` from BasicTeX or MacTeX with AMS packages. This runs locally on the preview queue with shell access disabled. Unsupported commands and missing TeX installations leave the source visible.
+- **Table editing** works in reading and split view. Double-click a cell in a top-level Markdown table to edit its source. Return or Tab applies the edit, Escape cancels, and ⌘Z undoes it. The editor preserves the surrounding Markdown and escapes pipes.
+
 ## Session and navigation
 
 Leaf saves your tab order, active note, selections, scroll positions, split width, view mode and focus mode when the window loses focus or you quit. It skips missing files and loads the other tabs as you select them. A session stores paths, pinned tabs and view state. Undo history does not survive a restart. Wrapped lines can shift slightly when the window size or font changes.
@@ -39,6 +47,9 @@ Click a shortcut and press a combination containing Command or Control. Escape c
 | Keys | Action |
 | --- | --- |
 | ⌘P | Quick Open by name |
+| ⇧⌘P | Search commands |
+| ⇧⌘N | New window |
+| ⌥⇧⌘N | New folder |
 | ⌘F / ⌥⌘F | Find in the source / find and replace |
 | ⌘G / ⇧⌘G | Next / previous match |
 | ⇧⌥⌘F | Find in Folder |
@@ -76,7 +87,7 @@ Continuous typing forms one undo step per word, and a run of deletions forms one
 - Return continues list markers, numbered items, unchecked tasks, quotes and indentation. Return on an empty marker exits that level. Code fences suppress list continuation.
 - Tab and Shift-Tab indent and outdent lists or selected lines. In tables with leading and trailing pipes they move between cells, skipping the alignment row. Tab on the final cell adds a row.
 - Typing a bracket, double quote or backtick can surround the selection or start a pair. Backspace between matching delimiters removes the pair.
-- Pasting a clipboard image saves a PNG in an Attachments folder next to the note and inserts a relative Markdown link. Ordinary ⌘V prefers text when both are available. Undoing the link keeps the image on disk.
+- Pasting a clipboard image saves a PNG in an `assets` folder next to the note and inserts a relative Markdown link. Ordinary ⌘V prefers text when both are available. Use ⌃⌘V to prefer the image. First save copies referenced images from the draft to the destination. Undoing the link keeps the image on disk.
 
 ## Architecture
 
@@ -110,7 +121,7 @@ For a separate random edit test, run `swiftc -O Metal/Buffer.swift Tests/main.sw
 To check incremental preview, scrolling through wrapped tables at different widths, and local images without opening a window, run from the project directory.
 
 ```sh
-swiftc -D METAL_EDITOR -O -import-objc-header Sources/Markdown.h Sources/Syntax.swift Sources/Editor.swift Sources/Preview.swift Tests/PreviewTests.swift -lcmark-gfm -o /tmp/LeafPreviewTests
+swiftc -D METAL_EDITOR -O -import-objc-header Sources/Markdown.h Sources/Syntax.swift Sources/Editor.swift Sources/Preview.swift Metal/Formula.swift Tests/PreviewTests.swift -lcmark-gfm -o /tmp/LeafPreviewTests
 /tmp/LeafPreviewTests
 ```
 

@@ -62,7 +62,7 @@ extension App {
         guard ready, !isTesting else { return }
         for url in watches.keys where !tabs.contains(url) { watches.removeValue(forKey:url) }
         for url in tabs where watches[url] == nil { watch(url) }
-        if folderWatch?.url != book.root.url {
+        if !workspaceFree && folderWatch?.url != book.root.url {
             folderWatch = FolderWatch(book.root.url) { [weak self] in
                 // Other apps created, renamed or removed files. Skip while a menu or sheet is up.
                 guard let self, self.window.attachedSheet == nil, NSApp.modalWindow == nil else { return }

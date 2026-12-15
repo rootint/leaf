@@ -35,7 +35,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     var closedTabs = [TabPosition]()
     var pendingPreviewY:CGFloat?
     lazy var findBar = NoteFindBar(self)
-    let shortcuts = Shortcuts()
+    var shortcuts = Shortcuts()
     var displaySyncItem:NSMenuItem?
     var pages = [PreferencePage]()
     var currentPage:PreferencePage?
@@ -63,7 +63,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     var focus = false
     var hiddenSide = Style.defaults.bool(forKey:"sideHidden")
     var focusVisible:Bool { focus && !showingPage }
-    var showSide:Bool { !focusVisible && !hiddenSide }
+    var showSide:Bool { !workspaceFree && !focusVisible && !hiddenSide }
     var previewing:Bool { !focus && mode != .write && active != nil }
     var ratio:CGFloat = 0.5
     let canvas = Canvas(), sidebar = Panel(), top = Panel(), rule = Panel(), divider = Grip(), sideRule = Panel()
@@ -98,13 +98,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     lazy var renderer = Renderer()
     var openRequest:URL?
     var ready = false
+    var secondary = false, workspaceFree = false
+#if METAL_EDITOR && !BLIND
+    static var controllers = [App]()
+    var menuBar:NSMenu?
+    static weak var menuOwner:App?
+#endif
     var isTesting = CommandLine.arguments.contains("--self-test") || Bundle.main.bundleIdentifier?.hasSuffix("Checks") == true
     var lastWidth:CGFloat = 0
     var keys:Any?
     var chord = false
     let dict = Style.defaults
     var pendingChanges = false
-    func applicationDidFinishLaunching(_ notification:Notification) {
+    func applicationDidFinishLaunching(_ notification:Notification) { startWindow() }
+    func startWindow() {
         dict.register(defaults:["size":16,"spacing":5,"columns":76])
         style = Style()
 #if BLIND
@@ -117,7 +124,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
 #endif
         var folder = home
 #if METAL_EDITOR
-        if isTesting {
+        if isTesting && !secondary {
             folder = fm.temporaryDirectory.appendingPathComponent("LeafCheck-"+UUID().uuidString,isDirectory:true)
             try! fm.createDirectory(at:folder,withIntermediateDirectories:true)
 #if BLIND
@@ -127,10 +134,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
 #endif
         }
 #endif
-        if let saved = dict.string(forKey:"folder"), !isTesting, fm.fileExists(atPath:saved) { folder = URL(fileURLWithPath:saved,isDirectory:true) }
+        if workspaceFree { folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true) }
+        else if let saved = dict.string(forKey:"folder"), !isTesting, fm.fileExists(atPath:saved) { folder = URL(fileURLWithPath:saved,isDirectory:true) }
         book = Explorer(folder)
         book.choose = { [weak self] url in self?.openNote(url) }
-        menus()
+        if !secondary { menus() }
         window = NSWindow(contentRect:NSRect(x:0,y:0,width:1120,height:760),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.titleVisibility = .hidden
 #if DESIGN
@@ -143,42 +151,65 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         window.minSize = NSSize(width:680,height:400)
         window.contentView = canvas
         window.center()
-        if !isTesting { window.setFrameAutosaveName("LeafMain") }
+        if !isTesting && !secondary { window.setFrameAutosaveName("LeafMain") }
         buildUI()
-        let last = dict.string(forKey:"last").map{URL(fileURLWithPath:$0)}
-        var initial = openRequest ?? (isTesting ? nil:last.flatMap{fm.fileExists(atPath:$0.path) ? $0:nil}) ?? book.root.children().first(where:{!$0.folder})?.url
+        let last = secondary ? nil:dict.string(forKey:"last").map{URL(fileURLWithPath:$0)}
+        var initial = openRequest ?? (isTesting ? nil:last.flatMap{fm.fileExists(atPath:$0.path) ? $0:nil})
+        if initial == nil && !workspaceFree { initial = book.root.children().first(where:{!$0.folder})?.url }
 #if METAL_EDITOR && !BLIND
-        if !isTesting, let data = dict.data(forKey:WorkspaceSession.key) {
+        App.controllers.append(self)
+        if !isTesting && !secondary, let data = dict.data(forKey:WorkspaceSession.key) {
             let selected = loadSession(data)
             initial = openRequest ?? selected ?? (tabs.isEmpty && last != nil ? initial:nil)
             if let url = openRequest, !tabs.contains(url.standardizedFileURL) { mode = .write; focus = false }
         }
 #endif
         ready = true
+#if METAL_EDITOR && !BLIND
+        if workspaceFree { newDraft() }
+#endif
         if let initial { openNote(initial) }
         if active == nil { refresh() }
 #if METAL_EDITOR && !BLIND
         restorePages()
-        if !isTesting { DispatchQueue.main.async { [weak self] in self?.offerRecovery() } }
+        if !isTesting && !secondary { DispatchQueue.main.async { [weak self] in self?.offerRecovery() } }
 #endif
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps:true)
         takeFocus()
 #if METAL_EDITOR
-        if isTesting { DispatchQueue.main.asyncAfter(deadline:.now()+4) { self.test() } }
+        if isTesting && !secondary { DispatchQueue.main.asyncAfter(deadline:.now()+4) { self.test() } }
 #else
         if isTesting { DispatchQueue.main.asyncAfter(deadline:.now()+3) { self.test() } }
 #endif
     }
     func application(_ sender:NSApplication, openFile filename:String) -> Bool {
         let url = URL(fileURLWithPath:filename)
+#if METAL_EDITOR && !BLIND
+        if let app = NSApp.mainWindow?.delegate as? App ?? App.controllers.last { app.openNote(url); return true }
+#endif
         if ready { openNote(url) } else { openRequest = url }
         return true
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
-    func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply { finishSession() ? .terminateNow:.terminateCancel }
+    func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
+#if METAL_EDITOR && !BLIND
+        for app in App.controllers where !app.finishSession() { return .terminateCancel }
+        return .terminateNow
+#else
+        return finishSession() ? .terminateNow:.terminateCancel
+#endif
+    }
     private func finishSession() -> Bool {
-        if showingPage { window.makeFirstResponder(nil) }
+        window.makeFirstResponder(nil)
+#if METAL_EDITOR && !BLIND
+        if secondary {
+            for url in tabs where isDraft(url) {
+                guard resolveDraft(url,closingWindow:true) else { takeFocus(); return false }
+                if tabs.contains(url) { closeTab(url,confirmed:true) }
+            }
+        }
+#endif
         guard flush() else { return false }
 #if METAL_EDITOR && !BLIND
         saveSession()
@@ -195,6 +226,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
 #endif
     }
     func windowDidBecomeKey(_ notification:Notification) {
+#if METAL_EDITOR && !BLIND
+        activateMenus()
+#endif
         guard ready, !isTesting, !pendingChanges else { return }
         book.refresh()
         if !showingPage, let n = active,!n.dirty,n.changedOnDisk(),fm.fileExists(atPath:n.url.path) {
@@ -230,7 +264,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         sidebar.addSubview(book.scroll)
         empty.alignment = .center
         empty.font = .systemFont(ofSize:16)
-        empty.stringValue = "⌘N   New note      ·      ⌘O   Open file      ·      ⇧⌘O   Open folder"
+        empty.stringValue = "⌘N   New note          ⌘O   Open file          ⇧⌘O   Open folder"
         button("folder", "Open folder  ⇧⌘O", #selector(openFolder),sidebar)
         button("plus","New note  ⌘N",#selector(newNote),sidebar)
         button("sidebar.left","Toggle sidebar  ⌘B",#selector(toggleSide),top)
@@ -276,45 +310,50 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
 #endif
         }
         NotificationCenter.default.addObserver(self,selector:#selector(scrollChanged(_:)),name:NSView.boundsDidChangeNotification,object:nil)
-        var events:NSEvent.EventTypeMask = .keyDown
 #if METAL_EDITOR && !BLIND
-        events.formUnion([.flagsChanged,.leftMouseDown,.rightMouseDown,.otherMouseDown])
+        // One keyboard monitor for the whole application, regardless of window count.
+        if secondary { return }
+        let events:NSEvent.EventTypeMask = [.keyDown,.flagsChanged,.leftMouseDown,.rightMouseDown,.otherMouseDown]
+#else
+        let events:NSEvent.EventTypeMask = .keyDown
 #endif
         keys = NSEvent.addLocalMonitorForEvents(matching:events) { [weak self] event in
-            guard let self else { return event }
 #if METAL_EDITOR && !BLIND
+            guard let app = App.menuOwner else { return event }
             if event.type != .keyDown {
-                if event.type != .flagsChanged || !event.modifierFlags.contains(.control) { self.finishTabCycle() }
+                if event.type != .flagsChanged || !event.modifierFlags.contains(.control) { app.finishTabCycle() }
                 return event
             }
+#else
+            guard let app = self else { return event }
 #endif
-            guard event.window === self.window else { return event }
+            guard event.window === app.window else { return event }
             let flags = event.modifierFlags.intersection([.command,.option,.control,.shift])
 #if METAL_EDITOR && !BLIND
             let controlTab = event.keyCode == 48 && (flags == .control || flags == [.control,.shift])
-            if !controlTab { self.finishTabCycle() }
-            if self.currentPage?.handle(event) == true { return nil }
-            if event.keyCode == 53, let e = self.active?.editor, self.window.firstResponder === e, !e.hasMarkedText(), e.collapseCarets() { return nil }
-            if event.keyCode == 53 && !self.findBar.isHidden {
-                self.findBar.dismiss()
+            if !controlTab { app.finishTabCycle() }
+            if app.currentPage?.handle(event) == true { return nil }
+            if event.keyCode == 53, let e = app.active?.editor, app.window.firstResponder === e, !e.hasMarkedText(), e.collapseCarets() { return nil }
+            if event.keyCode == 53 && !app.findBar.isHidden {
+                app.findBar.dismiss()
                 return nil
             }
             if controlTab {
-                self.controlTab(backwards:flags.contains(.shift))
+                app.controlTab(backwards:flags.contains(.shift))
                 return nil
             }
 #endif
-            if self.chord {
-                self.chord = false
-                if event.keyCode == 9 { self.toggleSplit(); return nil }
-                if event.keyCode == 6 { self.toggleFocus(); return nil }
+            if app.chord {
+                app.chord = false
+                if event.keyCode == 9 { app.toggleSplit(); return nil }
+                if event.keyCode == 6 { app.toggleFocus(); return nil }
             }
             if event.keyCode == 40 && flags == .command {
-                self.chord = true
-                DispatchQueue.main.asyncAfter(deadline:.now()+1.3) { self.chord = false }
+                app.chord = true
+                DispatchQueue.main.asyncAfter(deadline:.now()+1.3) { app.chord = false }
                 return nil
             }
-            if event.keyCode == 53 && self.focusVisible { self.toggleFocus(); return nil }
+            if event.keyCode == 53 && app.focusVisible { app.toggleFocus(); return nil }
             return event
         }
     }
@@ -362,7 +401,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         active?.scroll.isHidden = showingPage || (previewing && mode == .read)
         divider.isHidden = showingPage || !previewing || mode != .split
         if previewing && preview == nil {
+#if METAL_EDITOR && !BLIND
+            let view = MarkdownReader(usingTextLayoutManager:false)
+            view.app = self
+#else
             let view = NSTextView(usingTextLayoutManager:false)
+#endif
             view.isEditable = false
             view.isRichText = true
             view.isSelectable = true
@@ -381,7 +425,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
             reader = nil
             generation += 1
             previewDelay?.invalidate()
-            previewQueue.async { [renderer] in renderer.cache.removeAllObjects() }
+            previewQueue.async { [renderer] in
+                renderer.cache.removeAllObjects()
+#if METAL_EDITOR && !BLIND
+                renderer.tokens.reset()
+#endif
+            }
         }
         preview?.isHidden = showingPage
         arrange()

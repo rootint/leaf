@@ -4,10 +4,10 @@ import AppKit
 // A tab that can be dragged to a new position. A middle click closes it.
 final class TabButton: NSButton {
     override func mouseDown(with event:NSEvent) {
-        guard let app = NSApp.delegate as? App, let window, app.tabs.indices.contains(tag) else { super.mouseDown(with:event); return }
+        guard let window, let app = window.delegate as? App, app.tabs.indices.contains(tag) else { super.mouseDown(with:event); return }
 #if DESIGN
         let moving:NSView = superview is HoverRow ? superview!:self
-        let horizontal = app.design.horizontalTabs
+        let horizontal = app.headerTabs
 #else
         let moving:NSView = self
         let horizontal = true
@@ -30,7 +30,7 @@ final class TabButton: NSButton {
         else { app.tabClick(self) }
     }
     override func otherMouseDown(with event:NSEvent) {
-        if event.buttonNumber == 2, let app = NSApp.delegate as? App { app.closeClick(self) }
+        if event.buttonNumber == 2, let app = window?.delegate as? App { app.closeClick(self) }
         else { super.otherMouseDown(with:event) }
     }
 }
@@ -64,7 +64,7 @@ extension App {
         let url = tabs[index]
 #if DESIGN
         let rows = tabsView.subviews.compactMap { $0 as? HoverRow }.filter { r in r.button.map { $0.tag != index && tabs.indices.contains($0.tag) } ?? false }
-        var target = rows.filter { (design.horizontalTabs ? $0.frame.midX:$0.frame.midY) < position }.count
+        var target = rows.filter { (headerTabs ? $0.frame.midX:$0.frame.midY) < position }.count
 #else
         let buttons = tabsView.subviews.compactMap { $0 as? TabButton }.filter { $0.tag != index && tabs.indices.contains($0.tag) }.sorted { $0.tag < $1.tag }
         var target = buttons.filter { $0.frame.midX < position }.count

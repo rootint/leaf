@@ -37,12 +37,27 @@ extension App {
         name = String(name.prefix(60)).trimmingCharacters(in:CharacterSet(charactersIn:". "))
         return name.isEmpty ? "Untitled":name
     }
+    // Keep pasted images reachable when the first save moves a draft, or
+    // Save As writes a copy elsewhere. Only copy Leaf-generated image names.
+    func copyAssets(_ source:URL,to target:URL,text:String) throws {
+        let from = source.deletingLastPathComponent(), to = target.deletingLastPathComponent()
+        guard from != to, text.contains("assets/image-") else { return }
+        let pattern = try NSRegularExpression(pattern:#"assets/image-[0-9a-f-]{36}\.png"#)
+        for match in pattern.matches(in:text,range:NSRange(location:0,length:text.utf16.count)) {
+            let path = (text as NSString).substring(with:match.range)
+            let file = from.appendingPathComponent(path), dest = to.appendingPathComponent(path)
+            guard (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true else { continue }
+            if fm.fileExists(atPath:dest.path), fm.contentsEqual(atPath:file.path,andPath:dest.path) { continue }
+            try fm.createDirectory(at:dest.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try fm.copyItem(at:file,to:dest)
+        }
+    }
     // Ask for a location and move the draft there. Returns the new location.
     @discardableResult func saveDraft(_ url:URL) -> URL? {
         guard tabs.contains(url) else { return nil }
         if active?.url == url && !flush() { return nil }
         let panel = NSSavePanel()
-        panel.directoryURL = draftTargets[url] ?? book.root.url
+        panel.directoryURL = draftTargets[url] ?? (workspaceFree ? nil:book.root.url)
         panel.nameFieldStringValue = suggestedName(draftText(url))+".md"
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, var target = panel.url else { return nil }
@@ -53,6 +68,7 @@ extension App {
         do {
             if active?.url == url && !flush() { return nil }
             disk.sync {}
+            try copyAssets(url,to:target,text:draftText(url))
             // The save panel has already asked about replacing an existing file.
             if fm.fileExists(atPath:target.path) { try fm.removeItem(at:target) }
             try fm.moveItem(at:url,to:target)
@@ -62,7 +78,7 @@ extension App {
         } catch { showError(error); return nil }
     }
     // Called before an untitled tab closes. False keeps the tab open.
-    func resolveDraft(_ url:URL) -> Bool {
+    func resolveDraft(_ url:URL,closingWindow:Bool = false) -> Bool {
         if draftText(url).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || isTesting { return true }
         if showingPage || active?.url != url { openNote(url) }
         pendingChanges = true
@@ -76,7 +92,10 @@ extension App {
         let choice = alert.runModal()
         pendingChanges = false
         if choice == .alertThirdButtonReturn { return true }
-        if choice == .alertFirstButtonReturn, let saved = saveDraft(url) { closeTab(saved) }
+        if choice == .alertFirstButtonReturn, let saved = saveDraft(url) {
+            if closingWindow { return true }
+            closeTab(saved)
+        }
         return false
     }
     // Remove what is left of an untitled note after its tab closed.

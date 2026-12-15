@@ -1,7 +1,7 @@
 #if !BLIND
 import AppKit
 
-private struct Binding:Codable,Equatable {
+struct Binding:Codable,Equatable {
     let key:String
     let mask:UInt
     init(_ key:String,_ flags:NSEvent.ModifierFlags) {
@@ -36,6 +36,10 @@ final class Shortcuts:NSObject {
     func customized(_ i:Int) -> Bool { Binding(items[i]) != defaults[i] }
     func assigned(_ i:Int) -> Bool { !items[i].keyEquivalent.isEmpty }
     private var menuItems = [NSMenuItem]()
+    private var windowCommands = [NSMenuItem]()
+    func route(to app:App) {
+        for item in windowCommands { item.target = app }
+    }
     func install(_ bar:NSMenu) {
         func collect(_ menu:NSMenu) {
             for item in menu.items {
@@ -44,6 +48,7 @@ final class Shortcuts:NSObject {
             }
         }
         collect(bar)
+        windowCommands = menuItems.filter { $0.target is App }
         items = menuItems.filter { !$0.keyEquivalent.isEmpty && $0.title != "Quit Leaf" && $0.title != "Hide Leaf" && $0.title != "Keyboard Shortcuts…" }
         names = items.map { $0.title }
         defaults = items.map { Binding($0) }
@@ -109,7 +114,11 @@ final class Shortcuts:NSObject {
         }
         app.modes.setToolTip(label("Read",#selector(App.togglePreview)),forSegment:1)
         app.modes.setToolTip(label("Split preview",#selector(App.toggleSplit)),forSegment:2)
-        app.empty.stringValue = label("New note",#selector(App.newNote))+"     ·     "+label("Open file",#selector(App.openFile))+"     ·     "+label("Open folder",#selector(App.openFolder))
+        app.empty.stringValue = [
+            label("New note",#selector(App.newNote)),
+            label("Open file",#selector(App.openFile)),
+            label("Open folder",#selector(App.openFolder))
+        ].joined(separator:"          ")
     }
 }
 extension App {

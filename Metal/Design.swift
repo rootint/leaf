@@ -75,6 +75,7 @@ final class DesignParts {
 extension App {
     // The sidebar and header use the editor's background colour.
     var chrome:NSColor { style.bg }
+    var headerTabs:Bool { workspaceFree || design.horizontalTabs }
     // Round the corners of a content view where it meets a corner of the card.
     private func fit(_ view:NSView?,_ card:NSRect) {
         guard let view else { return }
@@ -193,7 +194,7 @@ extension App {
         if toggle.superview !== host { host.addSubview(toggle) }
         toggle.frame = showSide ? NSRect(x:left-35,y:cy,width:30,height:28):NSRect(x:lights+10,y:cy,width:30,height:28)
         let inner = max(1,left-20)
-        let horizontal = d.horizontalTabs
+        let horizontal = headerTabs
         let filesTop:CGFloat
         if horizontal {
             filesTop = header+10
@@ -293,7 +294,7 @@ extension App {
     @objc func chooseTab(_ item:NSMenuItem) { selectTab(item.tag) }
 
     func drawDesignTabs() {
-        let d = design, horizontal = d.horizontalTabs
+        let d = design, horizontal = headerTabs
         let host = horizontal ? top:sidebar
         if tabsScroll.superview !== host || tabsScroll.horizontal != horizontal {
             for view in [tabsScroll,d.searchBox,actions[1]] as [NSView] where view.superview !== host { host.addSubview(view) }
@@ -438,10 +439,10 @@ extension Picker {
         field.focusRingType = .none
         field.font = .systemFont(ofSize:22)
         field.textColor = style.fg
-        field.placeholderAttributedString = NSAttributedString(string:deep ? "Search in notes":"Search notes",
+        field.placeholderAttributedString = NSAttributedString(string:commands != nil ? "Search commands":deep ? "Search in notes":"Search notes",
             attributes:[.font:NSFont.systemFont(ofSize:22),.foregroundColor:style.dim.withAlphaComponent(0.7)])
         root.addSubview(field)
-        let header = NSTextField(labelWithString:deep ? "Find in Folder":"Notes")
+        let header = NSTextField(labelWithString:commands != nil ? "Commands":deep ? "Find in Folder":"Notes")
         header.font = .systemFont(ofSize:12.5,weight:.medium)
         header.textColor = style.dim
         header.frame = NSRect(x:20,y:68,width:w-40,height:16)
@@ -492,7 +493,7 @@ extension Picker {
         pill.layer?.borderWidth = 1
         pill.layer?.borderColor = style.fg.withAlphaComponent(0.10).cgColor
         var x:CGFloat = 16
-        x += caption("Open",x,pill,8,style.fg)+9
+        x += caption(commands == nil ? "Open":"Run",x,pill,8,style.fg)+9
         x += keycap("↩",x,pill,7)+12
         pill.frame = NSRect(x:w-12-x,y:h-12-34,width:x,height:34)
         root.addSubview(pill)
@@ -505,6 +506,7 @@ extension Picker {
         panel.invalidateShadow()
     }
     func designCell(_ row:Int,width:CGFloat) -> NSView {
+        if commands != nil { return commandCell(row,width:width) }
         let style = Style()
         let url = matches[row], path = String(url.path.dropFirst(base.count))
         let folder = (path as NSString).deletingLastPathComponent
@@ -518,7 +520,7 @@ extension Picker {
         cell.addSubview(icon)
         let title = NSMutableAttributedString(string:name,attributes:[.font:NSFont.systemFont(ofSize:15),.foregroundColor:style.fg])
         var detail = folder
-        if deep, contents!.hits.indices.contains(row) { detail = path+"  ·  line "+String(contents!.hits[row].line) }
+        if deep, contents!.hits.indices.contains(row) { detail = path+", line "+String(contents!.hits[row].line) }
         if !detail.isEmpty {
             title.append(NSAttributedString(string:"   "+detail,attributes:[.font:NSFont.systemFont(ofSize:14),.foregroundColor:style.dim]))
         }

@@ -25,6 +25,7 @@ final class Editor: NSView, NSTextInputClient {
     var batching = false
     var capture:[Captured]?
     var typing:TypingRun?
+    var wiki:WikiCompletion?
 #else
     var searchString = ""
 #endif
@@ -165,6 +166,9 @@ final class Editor: NSView, NSTextInputClient {
     override func viewDidUnhide() { super.viewDidUnhide(); schedule() }
     override func becomeFirstResponder() -> Bool { schedule(); return true }
     override func resignFirstResponder() -> Bool {
+#if !BLIND
+        wiki?.dismiss()
+#endif
         if hasMarkedText() { unmarkText(); inputContext?.discardMarkedText() }
         schedule()
         return true
@@ -431,6 +435,10 @@ final class Editor: NSView, NSTextInputClient {
     }
 #endif
     override func mouseDown(with event:NSEvent) {
+#if !BLIND
+        wiki?.dismiss()
+        if event.modifierFlags.contains(.command), followWiki(at:convert(event.locationInWindow,from:nil)) { return }
+#endif
         window?.makeFirstResponder(self)
         inputContext?.discardMarkedText()
         unmarkText()
@@ -492,10 +500,14 @@ final class Editor: NSView, NSTextInputClient {
     override func keyDown(with event:NSEvent) {
         NSCursor.setHiddenUntilMouseMoves(true)
 #if !BLIND
+        if let wiki, wiki.handle(event) { return }
         handlingKey = true
         defer { handlingKey = false }
 #endif
         interpretKeyEvents([event])
+#if !BLIND
+        if wiki != nil || event.characters == "[" { updateWiki() }
+#endif
     }
     override func doCommand(by selector:Selector) {
         if !handle(NSStringFromSelector(selector)) { super.doCommand(by:selector) }

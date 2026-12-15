@@ -73,6 +73,7 @@ final class FolderSearch {
 
 extension App {
     @objc func findInFolder() {
+        if workspaceFree { findInNote(); return }
         let picker = Picker(), contents = FolderSearch(active)
         picker.contents = contents
         if let e = active?.editor, (1...256).contains(e.selectedRange().length) {

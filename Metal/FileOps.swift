@@ -29,11 +29,11 @@ extension App {
         }
         if let n = active {
             book.current = n.url
-            if !isTesting { dict.set(n.url.path,forKey:"last") }
+            if !isTesting && !secondary { dict.set(n.url.path,forKey:"last") }
         }
         if let root = moved(book.root.url) ?? (book.root.url.path == from ? new:nil) {
             book.root = Entry(root)
-            if !isTesting { dict.set(root.path,forKey:"folder") }
+            if !isTesting && !secondary { dict.set(root.path,forKey:"folder") }
         }
         refresh()
         saveSession()
@@ -117,6 +117,7 @@ extension App {
     }
     // File menu: a new folder next to the current note, or at the top level.
     @objc func newFolder() {
+        if workspaceFree { openFolder(); return }
         let here = active.map { $0.url.deletingLastPathComponent() }
         let inside = here.map { $0.path == book.root.url.path || $0.path.hasPrefix(book.root.url.path+"/") } ?? false
         createFolder(in:inside ? here!:book.root.url)
@@ -126,7 +127,7 @@ extension App {
         if !showSide {
             focus = false
             hiddenSide = false
-            dict.set(false,forKey:"sideHidden")
+            if !secondary { dict.set(false,forKey:"sideHidden") }
             refresh()
         }
         book.failed = { [weak self] error in self?.showError(error) }

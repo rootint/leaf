@@ -28,7 +28,8 @@ extension App {
         let file = menu("File")
 #if METAL_EDITOR && !BLIND
         add(file,"New Note",#selector(newNote),"n")
-        add(file,"New Folder",#selector(newFolder),"n",[.command,.shift])
+        add(file,"New Window",#selector(newWindow),"n",[.command,.shift])
+        add(file,"New Folder",#selector(newFolder),"n",[.command,.shift,.option])
 #else
         add(file,"New Note…",#selector(newNote),"n")
 #endif
@@ -61,6 +62,9 @@ extension App {
         find.tag = NSTextFinder.Action.showFindInterface.rawValue
 #endif
         let view = menu("View")
+#if METAL_EDITOR && !BLIND
+        add(view,"Command Palette…",#selector(commandPalette),"p",[.command,.shift])
+#endif
         add(view,"Toggle Sidebar",#selector(toggleSide),"b")
         add(view,"Toggle Preview",#selector(togglePreview),"v",[.command,.shift])
         add(view,"Split Preview",#selector(toggleSplit),"v",[.command,.option])
@@ -100,6 +104,8 @@ extension App {
             add(jump,i == 9 ? "Last Tab":"Tab \(i)",#selector(selectTabNumber(_:)),String(i))
             jump.items.last?.tag = i
         }
+        menuBar = bar
+        App.menuOwner = self
         shortcuts.install(bar)
 #endif
         NSApp.windowsMenu = win
@@ -185,6 +191,7 @@ extension App {
 #endif
     }
     @objc func quickOpen() {
+        if workspaceFree { openFile(); return }
         let picker = Picker()
 #if DESIGN
         // Most recently used notes first, skipping the one already on screen.
@@ -235,6 +242,9 @@ final class Picker: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTabl
     var panel:NSPanel!
     var status:NSTextField?
     var recent = [URL]()
+    var commands:[NSMenuItem]?
+    var commandResults = [NSMenuItem]()
+    var resultCount:Int { commands == nil ? matches.count:commandResults.count }
     weak var host:NSWindow?
     // Progress and result counts. The titled panel shows them in its title bar.
     func note(_ text:String) {
@@ -253,11 +263,11 @@ final class Picker: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTabl
 #endif
         panel.isReleasedWhenClosed = false
         panel.appearance = appearance
-        panel.title = "Quick Open"
+        panel.title = commands == nil ? "Quick Open":"Command Palette"
         panel.center()
         field.frame = NSRect(x:14,y:297,width:502,height:32)
         field.font = .systemFont(ofSize:16)
-        field.placeholderString = "Search notes by name…"
+        field.placeholderString = commands == nil ? "Search notes by name…":"Search commands…"
         field.delegate = self
         let scroll = NSScrollView(frame:NSRect(x:12,y:12,width:506,height:271))
         scroll.hasVerticalScroller = true
@@ -296,21 +306,25 @@ final class Picker: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTabl
         panel.contentView?.addSubview(scroll)
 #endif
         panel.makeFirstResponder(field)
-        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
-            var paths = [URL]()
-            if let urls = fm.enumerator(at:folder,includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles,.skipsPackageDescendants]) {
-                for case let file as URL in urls {
-                    if self == nil { return }
-                    if extensions.contains(file.pathExtension.lowercased()), (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true { paths.append(file) }
+        if commands != nil { filter() }
+        else {
+            DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+                var paths = [URL]()
+                if let urls = fm.enumerator(at:folder,includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles,.skipsPackageDescendants]) {
+                    for case let file as URL in urls {
+                        if self == nil { return }
+                        if extensions.contains(file.pathExtension.lowercased()), (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true { paths.append(file) }
+                    }
                 }
+                let sorted = paths.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                DispatchQueue.main.async { [weak self] in self?.files = sorted; self?.filter() }
             }
-            let sorted = paths.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            DispatchQueue.main.async { [weak self] in self?.files = sorted; self?.filter() }
         }
         let observer = NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:panel,queue:.main) { _ in NSApp.abortModal() }
         let response = NSApp.runModal(for:panel)
         NotificationCenter.default.removeObserver(observer)
         panel.orderOut(nil)
+        if response != .OK { commandResults.removeAll() }
         if response == .OK && matches.indices.contains(table.selectedRow) { return matches[table.selectedRow] }
         return nil
     }
@@ -319,6 +333,19 @@ final class Picker: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTabl
         if let contents { contents.update(self); return }
 #endif
         let query = field.stringValue
+#if METAL_EDITOR && !BLIND
+        if let commands {
+            let terms = query.split(whereSeparator:{$0.isWhitespace})
+            commandResults = commands.filter { item in
+                let name = (item.menu?.title ?? "")+" "+item.title
+                return terms.allSatisfy { name.localizedCaseInsensitiveContains($0) }
+            }
+            status?.stringValue = commandResults.isEmpty ? "No matching commands":"Commands"
+            table.reloadData()
+            if !commandResults.isEmpty { table.selectRowIndexes([0],byExtendingSelection:false); table.scrollRowToVisible(0) }
+            return
+        }
+#endif
         matches = query.isEmpty ? files:files.filter { $0.path.dropFirst(base.count).localizedCaseInsensitiveContains(query) }
 #if DESIGN
         if query.isEmpty {
@@ -338,21 +365,22 @@ final class Picker: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTabl
         case "insertNewline:": confirm()
         case "moveDown:","moveUp:":
             let i = table.selectedRow + (cmd == #selector(NSResponder.moveDown(_:)) ? 1:-1)
-            if matches.indices.contains(i) { table.selectRowIndexes([i],byExtendingSelection:false); table.scrollRowToVisible(i) }
+            if (0..<resultCount).contains(i) { table.selectRowIndexes([i],byExtendingSelection:false); table.scrollRowToVisible(i) }
         default: return false
         }
         return true
     }
-    func numberOfRows(in tableView:NSTableView) -> Int { matches.count }
+    func numberOfRows(in tableView:NSTableView) -> Int { resultCount }
     func tableView(_ tableView:NSTableView,viewFor tableColumn:NSTableColumn?,row:Int) -> NSView? {
 #if DESIGN
         return designCell(row,width:tableView.bounds.width)
 #else
 #if METAL_EDITOR && !BLIND
+        if commands != nil { return commandCell(row,width:tableView.bounds.width) }
         if let contents {
             let hit = contents.hits[row]
             let cell = NSView(frame:NSRect(x:0,y:0,width:640,height:45))
-            let title = NSTextField(labelWithString:String(hit.file.path.dropFirst(base.count))+"  ·  line "+String(hit.line))
+            let title = NSTextField(labelWithString:String(hit.file.path.dropFirst(base.count))+", line "+String(hit.line))
             title.font = .systemFont(ofSize:12,weight:.semibold)
             title.frame = NSRect(x:6,y:24,width:625,height:16)
             let sample = NSTextField(labelWithString:hit.snippet)

@@ -9,6 +9,7 @@ struct PreviewBlock {
     var imageBytes = 0
     var hasImage = false
     var hasTable = false
+    var tableLine:Int?
 }
 
 struct PreviewChange {
@@ -33,6 +34,9 @@ final class Renderer {
     typealias Attrs = [NSAttributedString.Key:Any]
     typealias Node = OpaquePointer
     let cache = NSCache<NSString,NSImage>()
+#if METAL_EDITOR && !BLIND
+    let tokens = PreviewTokens()
+#endif
     private var style = Style()
     private var output = NSMutableAttributedString()
     private var folder = URL(fileURLWithPath:"/")
@@ -56,7 +60,12 @@ final class Renderer {
         for ext in ["table","strikethrough","tasklist","autolink"] {
             if let e = cmark_find_syntax_extension(ext) { _ = cmark_parser_attach_syntax_extension(parser,e) }
         }
-        source.withCString { cmark_parser_feed(parser,$0,source.utf8.count) }
+#if METAL_EDITOR && !BLIND
+        let parsed = tokens.prepare(source,style:style,width:self.width)
+#else
+        let parsed = source
+#endif
+        parsed.withCString { cmark_parser_feed(parser,$0,parsed.utf8.count) }
         guard let root = cmark_parser_finish(parser) else {
             let plain = NSAttributedString(string:source)
             return PreviewChange(blocks:[PreviewBlock(length:plain.length)],range:nil,content:plain,hasTables:false)
@@ -76,7 +85,8 @@ final class Renderer {
         let old = previous ?? []
         var first = 0, start = 0
         while first < min(old.count,blocks.count), old[first].key == blocks[first].key {
-            blocks[first] = old[first]
+            blocks[first].length = old[first].length
+            blocks[first].imageBytes = old[first].imageBytes
             start += old[first].length
             remaining -= old[first].imageBytes
             first += 1
@@ -85,7 +95,8 @@ final class Renderer {
         while end > first, oldEnd > first, blocks[end-1].key == old[oldEnd-1].key {
             end -= 1
             oldEnd -= 1
-            blocks[end] = old[oldEnd]
+            blocks[end].length = old[oldEnd].length
+            blocks[end].imageBytes = old[oldEnd].imageBytes
         }
         // A modified image can change how much of the decode budget is left
         // for later images. Re-evaluate those too, keeping the rest intact.
@@ -118,11 +129,23 @@ final class Renderer {
         }
         field(type)
         switch type {
-        case "text","code","code_block","html_block","html_inline": field(literal(node))
+#if METAL_EDITOR && !BLIND
+        case "text":
+            tokens.parts(literal(node)) { text,token in
+                field(text)
+                if let token { field(tokens.image(token) == nil ? "source":"equation") }
+            }
+#else
+        case "text": field(literal(node))
+#endif
+        case "code","code_block","html_block","html_inline": field(literal(node))
         case "heading": field(String(cmark_node_get_heading_level(node)))
         case "list": field(String(cmark_node_get_list_type(node))); field(String(cmark_node_get_list_start(node)))
         case "tasklist": field(cmark_gfm_extensions_get_tasklist_item_checked(node) ? "1":"0")
-        case "table": block.hasTable = true; field(String(cmark_gfm_extensions_get_table_columns(node)))
+        case "table":
+            if depth == 0 { block.tableLine = Int(cmark_node_get_start_line(node))-1 }
+            block.hasTable = true
+            field(String(cmark_gfm_extensions_get_table_columns(node)))
         case "link": field(target(node))
         case "image":
             block.hasImage = true
@@ -148,7 +171,35 @@ final class Renderer {
             var a = attributes
             let type = kind(n)
             switch type {
-            case "text","html_inline": append(literal(n),a)
+            case "text":
+#if METAL_EDITOR && !BLIND
+                tokens.parts(literal(n)) { text,token in
+                    guard let token else { append(text,a); return }
+                    var attrs = a
+                    if let link = token.link {
+                        let parts = link.split(separator:"|",maxSplits:1,omittingEmptySubsequences:false)
+                        let name = String(parts[0])
+                        attrs[.link] = "leafwiki:"+name
+                        attrs[.foregroundColor] = style.accent
+                        append(String(parts.last ?? parts[0]),attrs)
+                    } else if let formula = tokens.image(token) {
+                        if token.display, let p = (a[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle {
+                            p.alignment = .center
+                            attrs[.paragraphStyle] = p
+                        }
+                        let att = NSTextAttachment()
+                        att.image = formula.image
+                        att.attachmentCell = NSTextAttachmentCell(imageCell:formula.image)
+                        let part = NSMutableAttributedString(attachment:att)
+                        attrs[.baselineOffset] = -formula.depth
+                        part.addAttributes(attrs,range:NSRange(location:0,length:part.length))
+                        output.append(part)
+                    } else { append(text,a) }
+                }
+#else
+                append(literal(n),a)
+#endif
+            case "html_inline": append(literal(n),a)
             case "softbreak": append(" ",a)
             case "linebreak": append("\u{2028}",a)
             case "code":

@@ -444,6 +444,88 @@ extension App {
             findBar.dismiss()
             require(editor.matches.isEmpty && flush(),"clear")
             print("PASS folder search including draft, inline navigation, literal replacement and undo")
+            let parser = Renderer()
+            let sample = "See [[Another note]] and $x^2$.\n\n$$\n\\frac{a}{b}\n$$\n\n"
+            let table = "| Item | Price |\n| --- | --- |\n| Pear | 20 |\n"
+            let composed = parser.render(sample+table,file:root,style:style,width:420)
+            let storage = NSTextStorage(attributedString:composed.content)
+            let target = (storage.string as NSString).range(of:"Another note")
+            require(target.location != NSNotFound && storage.attribute(.link,at:target.location,effectiveRange:nil) as? String == "leafwiki:Another note","wiki preview link")
+            let hasTeX = fm.isExecutableFile(atPath:"/Library/TeX/texbin/pdflatex")
+            if hasTeX {
+                require(storage.string.filter { $0 == "\u{fffc}" }.count == 2,"inline and display math "+storage.string)
+                let revised = parser.render(sample.replacingOccurrences(of:"x^2",with:"x^3")+table,file:root,style:style,width:420,previous:composed.blocks)
+                require(revised.content.containsAttachments(in:NSRange(location:0,length:revised.content.length)),"changed formula updates incrementally")
+            }
+            require(!FormulaImage.allowed(#"\input{file}"#) && !FormulaImage.allowed(#"\write18{bad}"#),"TeX command restrictions")
+            let literal = parser.render("Inline `$x$`\n\n~~~\n[[Another note]] $x$\n~~~",file:root,style:style,width:420)
+            require(literal.content.string.contains("[[Another note]] $x$") && literal.content.string.contains("Inline $x$"),"code kept literal")
+            print("PASS preview equations, wiki links, code and safe command filtering")
+            let shifted = "Extra paragraph\n\n"+sample+table
+            let change = parser.render(shifted,file:root,style:style,width:420,previous:composed.blocks)
+            change.apply(to:storage)
+            require(change.blocks.last?.tableLine == 8,"table line after incremental edit \(String(describing:change.blocks.last?.tableLine))")
+            editor.write(shifted,over:NSRange(location:0,length:editor.buffer.count))
+            // The test loads the entire note and edits the cell in one event.
+            // Separate those undo groups as they would be for real input.
+            while editor.undoStack.groupingLevel > 0 { editor.undoStack.endUndoGrouping() }
+            editor.undoStack.removeAllActions()
+            setMode(.split)
+            let view = reader as! MarkdownReader
+            view.textStorage!.setAttributedString(storage)
+            previewBlocks = change.blocks
+            previewHasTables = true
+            view.revision = active!.revision
+            let lm = view.layoutManager!, box = view.textContainer!
+            lm.ensureLayout(for:box)
+            let price = (storage.string as NSString).range(of:"20")
+            let rect = lm.boundingRect(forGlyphRange:lm.glyphRange(forCharacterRange:price,actualCharacterRange:nil),in:box)
+            let point = NSPoint(x:rect.midX+view.textContainerOrigin.x,y:rect.midY+view.textContainerOrigin.y)
+            require(view.beginCell(at:point),"begin editing preview cell")
+            let field = view.subviews.compactMap { $0 as? NSTextField }.first!
+            require(field.stringValue == "20","correct source cell")
+            field.currentEditor()?.string = "7|8"
+            view.finishCell()
+            require(editor.string.hasSuffix("| Pear | 7\\|8 |\n"),"table cell edit escapes pipes")
+            view.undo(nil)
+            require(editor.string == shifted,"preview table edit undo")
+            setMode(.write)
+            print("PASS double-click cell mapping, escaped pipes and undo")
+            let commands = availableCommands()
+            require(commands.contains { $0.action == #selector(newWindow) } && commands.contains { $0.action == #selector(toggleSplit) },"palette actions")
+            let names = WikiNote.list(root,open:[])
+            require(names.contains { $0.name == "Tab 2" },"wiki folder lookup")
+            editor.write("[[]]",over:NSRange(location:0,length:editor.buffer.count))
+            editor.move(to:2)
+            editor.updateWiki()
+            editor.wiki?.notes = names
+            editor.wiki?.display()
+            let chosen = editor.wiki?.names.first ?? ""
+            editor.wiki?.accept()
+            require(!chosen.isEmpty && editor.string == "[["+chosen+"]]","wiki completion replaces paired brackets")
+            let originalTabs = tabs
+            newWindow()
+            let other = App.controllers.last!
+            require(other !== self && other.workspaceFree && !other.showSide && other.tabs.count == 1 && other.active?.editor.string == "","blank standalone window")
+            require(App.menuOwner === other && other.lineNumbersItem?.target === other,"standalone command routing")
+            require(other.isDraft(other.active!.url),"standalone draft")
+            let board = NSPasteboard.withUniqueName()
+            let png = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:3,pixelsHigh:2,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+            board.setData(png.representation(using:.png,properties:[:]),forType:.png)
+            let draftNote = other.active!
+            require(draftNote.editor.pasteImage(from:board),"clipboard image")
+            board.releaseGlobally()
+            let relative = String(draftNote.editor.string.dropFirst("![Image](".count).dropLast())
+            require(relative.hasPrefix("assets/") && fm.fileExists(atPath:draftsFolder.appendingPathComponent(relative).path),"draft image saved")
+            let destination = root.appendingPathComponent("Moved.md")
+            require(other.moveDraft(draftNote.url,to:destination) != nil && fm.fileExists(atPath:root.appendingPathComponent(relative).path),"image copied with draft")
+            other.window.close()
+            window.makeKeyAndOrderFront(nil)
+            require(tabs == originalTabs,"preserve parent tabs")
+            require(App.controllers.count == 1,"closed window removed")
+            require(App.menuOwner === self && lineNumbersItem?.target === self,"restore window menus without workspace interference")
+            try? fm.removeItem(at:draftsFolder)
+            print("PASS command discovery, wiki completion, independent windows, assets and first save")
             try? fm.removeItem(at:root)
             print("PASS feature checks")
             exit(0)

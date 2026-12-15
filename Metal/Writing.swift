@@ -258,15 +258,18 @@ extension Editor {
         default: changeLines(cmd)
         }
     }
-    @discardableResult func pasteImage() -> Bool {
-        let board = NSPasteboard.general
-        guard let note, let bytes = board.data(forType:.png) ?? board.data(forType:.tiff).flatMap({ NSBitmapImageRep(data:$0)?.representation(using:.png,properties:[:]) }) else { return false }
-        let folder = note.deletingLastPathComponent().appendingPathComponent("Attachments",isDirectory:true)
+    @discardableResult func pasteImage(from board:NSPasteboard = .general) -> Bool {
+        guard let note else { return false }
+        let bytes = board.data(forType:.png) ?? board.data(forType:.tiff).flatMap {
+            NSBitmapImageRep(data:$0)?.representation(using:.png,properties:[:])
+        }
+        guard let bytes, NSBitmapImageRep(data:bytes) != nil else { return false }
+        let folder = note.deletingLastPathComponent().appendingPathComponent("assets",isDirectory:true)
         let name = "image-"+UUID().uuidString.lowercased()+".png"
         do {
             try fm.createDirectory(at:folder,withIntermediateDirectories:true)
             try bytes.write(to:folder.appendingPathComponent(name),options:.withoutOverwriting)
-            write("![Image](Attachments/\(name))",over:selectedRange())
+            write("![Image](assets/\(name))",over:selectedRange())
         } catch { window?.presentError(error) }
         return true
     }

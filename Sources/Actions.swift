@@ -51,7 +51,7 @@ extension App {
             n.scroll.contentView.postsBoundsChangedNotifications = true
 #endif
             book.current = url
-            if !isTesting { dict.set(url.path,forKey:"last") }
+            if !isTesting && !secondary { dict.set(url.path,forKey:"last") }
             window.isDocumentEdited = false
             generation += 1
             refresh()
@@ -79,6 +79,9 @@ extension App {
         pendingChanges = false
     }
     func flush() -> Bool {
+#if METAL_EDITOR && !BLIND
+        (reader as? MarkdownReader)?.finishCell()
+#endif
 #if METAL_EDITOR
         active?.editor.unmarkText()
 #endif
@@ -136,6 +139,9 @@ extension App {
         guard p.runModal() == .OK, let url = p.url else { return false }
         do {
             disk.sync {}
+#if METAL_EDITOR && !BLIND
+            try copyAssets(n.url,to:url,text:n.editor.string)
+#endif
             try n.editor.string.write(to:url,atomically:true,encoding:.utf8)
             n.saved = n.revision
             notes.removeValue(forKey:n.url)
@@ -205,7 +211,7 @@ extension App {
         rendering = true
         rerender = false
         renderStarted = Date()
-        let ticket = generation
+        let ticket = generation, revision = n.revision
         let width = preview.contentSize.width-2*reader.textContainerInset.width-14
         let text = n.editor.string, url = n.url, previous = previewBlocks
         previewQueue.async { [renderer,style,weak self] in
@@ -221,6 +227,9 @@ extension App {
                         reader.layoutManager?.allowsNonContiguousLayout = lazyLayout
                     }
                     result.apply(to:storage)
+#if METAL_EDITOR && !BLIND
+                    (reader as? MarkdownReader)?.revision = revision
+#endif
                     self.previewBlocks = result.blocks
                     self.previewHasTables = result.hasTables
                     if previous == nil {
@@ -230,9 +239,10 @@ extension App {
                     // before restoring the scroll position or syncing heights.
                     if !lazyLayout, let box = reader.textContainer { reader.layoutManager?.ensureLayout(for:box) }
 #if METAL_EDITOR && !BLIND
+                    let restoringPosition = self.pendingPreviewY != nil
                     reader.scroll(NSPoint(x:pos.x,y:self.pendingPreviewY ?? pos.y))
                     self.pendingPreviewY = nil
-                    if self.mode == .split { self.syncScroll() }
+                    if self.mode == .split && !restoringPosition { self.syncScroll() }
 #else
                     reader.scroll(pos)
                     self.syncScroll()
@@ -294,11 +304,11 @@ extension App {
 #endif
         if let url = active?.url { closeTab(url) } else { window.performClose(nil) }
     }
-    func closeTab(_ url:URL) {
+    func closeTab(_ url:URL,confirmed:Bool = false) {
         guard let i = tabs.firstIndex(of:url) else { return }
 #if METAL_EDITOR && !BLIND
         // An untitled note is saved, deleted or kept open before its tab closes.
-        if isDraft(url) && !resolveDraft(url) { return }
+        if !confirmed && isDraft(url) && !resolveDraft(url) { return }
 #endif
         let current = active?.url == url
         if current && !flush() { return }
@@ -325,7 +335,7 @@ extension App {
             if !tabs.isEmpty { openNote(tabs[min(i,tabs.count-1)]) }
             else {
                 focus = false
-                dict.removeObject(forKey:"last")
+                if !secondary { dict.removeObject(forKey:"last") }
 #if METAL_EDITOR && !BLIND
                 findBar.dismiss()
 #endif
@@ -339,24 +349,30 @@ extension App {
     }
     @objc func openFile() {
         let p = NSOpenPanel()
-        p.directoryURL = book.root.url
+        p.directoryURL = workspaceFree ? nil:book.root.url
         guard p.runModal() == .OK,let url = p.url else { return }
         openNote(url)
     }
     @objc func openFolder() {
         let p = NSOpenPanel()
-        p.directoryURL = book.root.url
+        p.directoryURL = workspaceFree ? nil:book.root.url
         p.canChooseFiles = false
         p.canChooseDirectories = true
         guard p.runModal() == .OK,let url = p.url,flush() else { return }
+        workspaceFree = false
         book.root = Entry(url)
-        dict.set(url.path,forKey:"folder")
+        if !secondary { dict.set(url.path,forKey:"folder") }
         hiddenSide = false
         focus = false
         refresh()
         if let file = book.root.children().first(where:{!$0.folder}) { openNote(file.url) }
     }
-    @objc func newNote() { createNoteFile(in:book.root.url) }
+    @objc func newNote() {
+#if METAL_EDITOR && !BLIND
+        if workspaceFree { newDraft(); return }
+#endif
+        createNoteFile(in:book.root.url)
+    }
     func createNoteFile(in folder:URL) {
 #if METAL_EDITOR && !BLIND
         newDraft(in:folder)
@@ -376,7 +392,12 @@ extension App {
         } catch { showError(error) }
 #endif
     }
-    @objc func toggleSide() { hiddenSide.toggle(); dict.set(hiddenSide,forKey:"sideHidden"); refresh() }
+    @objc func toggleSide() {
+        if workspaceFree { openFolder(); return }
+        hiddenSide.toggle()
+        if !secondary { dict.set(hiddenSide,forKey:"sideHidden") }
+        refresh()
+    }
     @objc func changeMode() { setMode(Mode(rawValue:modes.selectedSegment) ?? .write) }
     func setMode(_ new:Mode) {
         focus = false

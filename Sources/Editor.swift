@@ -4,7 +4,7 @@ func rgb(_ n: Int) -> NSColor {
     NSColor(srgbRed: CGFloat(n >> 16)/255, green: CGFloat((n >> 8) & 255)/255, blue: CGFloat(n & 255)/255, alpha: 1)
 }
 
-struct Style {
+struct Style: Equatable {
     static let defaults = UserDefaults.standard
     // 0 Graphite, 1 Paper, 2 RandoM (the Sublime Text colour scheme).
     static let themes = ["Graphite","Paper","RandoM"]

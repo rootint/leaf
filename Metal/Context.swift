@@ -26,7 +26,7 @@ extension Editor {
         WritingCommand.fill(md,editor:self)
         menu.addItem(withTitle:"Markdown",action:nil,keyEquivalent:"").submenu = md
         let find = menu.addItem(withTitle:head == anchor ? "Find…":"Find Selection",action:#selector(App.findInNote),keyEquivalent:"")
-        find.target = NSApp.delegate
+        find.target = window?.delegate
         return menu
     }
 }

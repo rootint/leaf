@@ -78,7 +78,7 @@ extension App {
         return try? JSONEncoder().encode(state)
     }
     func saveSession() {
-        guard ready, !isTesting, let data = sessionData() else { return }
+        guard ready, !secondary, !isTesting, let data = sessionData() else { return }
         dict.set(data,forKey:WorkspaceSession.key)
     }
     func loadSession(_ data:Data) -> URL? {
