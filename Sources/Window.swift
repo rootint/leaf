@@ -55,6 +55,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     var showingPage:Bool { currentPage != nil }
 #if DESIGN
     let design = DesignParts()
+#if EXPERIMENT
+    let lab = ExperimentParts()
+#endif
 #endif
 #else
     var showingPage:Bool { false }
@@ -166,6 +169,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
             initial = openRequest ?? selected ?? (tabs.isEmpty && last != nil ? initial:nil)
             if let url = openRequest, !tabs.contains(url.standardizedFileURL) { mode = .write; focus = false }
         }
+        if !isTesting && !secondary, let first = adoptDrafts().first, initial == nil || tabs.isEmpty { initial = first }
 #endif
         ready = true
 #if METAL_EDITOR && !BLIND
@@ -197,16 +201,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
 #if METAL_EDITOR && !BLIND
-        for app in App.controllers where !app.finishSession() { return .terminateCancel }
+        for app in App.controllers where !app.finishSession(quitting:true) { return .terminateCancel }
         return .terminateNow
 #else
         return finishSession() ? .terminateNow:.terminateCancel
 #endif
     }
-    private func finishSession() -> Bool {
+    private func finishSession(quitting:Bool = false) -> Bool {
         window.makeFirstResponder(nil)
 #if METAL_EDITOR && !BLIND
-        if secondary {
+        // Quitting never asks about untitled notes. They are kept and come
+        // back at the next launch. Closing a single window still asks.
+        if secondary && !quitting {
             for url in tabs where isDraft(url) {
                 guard resolveDraft(url,closingWindow:true) else { takeFocus(); return false }
                 if tabs.contains(url) { closeTab(url,confirmed:true) }

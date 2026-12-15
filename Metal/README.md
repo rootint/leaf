@@ -49,6 +49,7 @@ Click a shortcut and press a combination containing Command or Control. Escape c
 | ⌘P | Quick Open by name |
 | ⇧⌘P | Search commands |
 | ⇧⌘N | New window |
+| ⇧⌘W | Close window |
 | ⌥⇧⌘N | New folder |
 | ⌘F / ⌥⌘F | Find in the source / find and replace |
 | ⌘G / ⇧⌘G | Next / previous match |
@@ -130,3 +131,17 @@ swiftc -D METAL_EDITOR -O -import-objc-header Sources/Markdown.h Sources/Syntax.
 `./build-design.sh` builds **Leaf Metal Design.app** from the same sources with the `DESIGN` flag. The app has its own settings domain, `local.textapp.LeafMetalDesign`. The layout code is in `Metal/Design.swift`.
 
 By default, tabs appear above the folder tree. Turn on **Settings (⌘,) → Appearance → Horizontal tabs** to move tabs, New Note and Quick Open to the header. The sidebar then shows just the folder. ⌘B hides the folder while keeping the top tabs visible. Scroll across the tabs or use the down arrow to see all open tabs when they overflow. Focus mode hides both layouts.
+
+The window around the note is slightly darker than the note. Focus mode uses the editor's own colour for the whole window. **Settings (⌘,) → Writing → Limit line width** keeps lines within the Focus width and centres the text outside focus mode. It starts on.
+
+### Untitled notes are never lost
+
+An untitled note is a real file in `~/Library/Application Support/<bundle id>/Drafts`, written 1.5 seconds after typing pauses, with a recovery snapshot after half a second. Leaf reopens it at every launch until you save it to a file or delete it. Quitting never asks about untitled notes, including those in extra windows, which come back as tabs in the main window. After a crash, Leaf restores the text typed just before it and reopens every untitled note that has text, even when the saved tab list is older than the note. Only closing the tab and choosing Delete, or closing an empty untitled note, removes one.
+
+## Leaf Metal Experimental
+
+`./build-experimental.sh` builds **Leaf Metal Experimental.app** with the `DESIGN` and `EXPERIMENT` flags. It is Leaf Metal Design with design ideas on trial, and has its own settings domain, `local.textapp.LeafMetalExperimental`. The code is in `Metal/Experiment.swift`. Features and shortcuts are the same.
+
+- A footer shows the note's place in the folder, its word count and reading time. Focus mode hides it.
+- The note has a soft shadow instead of an outline, and more room above the first line.
+- The sidebar hides the `.md` extension and uses small capitals for section labels.

@@ -134,6 +134,8 @@ final class Explorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     var style = Style()
     var choose:((URL)->Void)?
     var rowColor:NSColor?
+    // Show note names without the Markdown extension.
+    var hideExtensions = false
     private var pending:Entry?, pendingHost:Entry?
     var failed:((Error)->Void)?
     var finished:(()->Void)?
@@ -289,7 +291,8 @@ final class Explorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, 
             v.addSubview(box)
             return v
         }
-        let label = NSTextField(labelWithString:e.url.lastPathComponent)
+        let plain = hideExtensions && !e.folder && e.url.pathExtension.lowercased() == "md"
+        let label = NSTextField(labelWithString:plain ? e.url.deletingPathExtension().lastPathComponent:e.url.lastPathComponent)
         label.font = .systemFont(ofSize:13)
         label.textColor = style.fg
         label.lineBreakMode = .byTruncatingMiddle

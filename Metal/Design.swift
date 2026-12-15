@@ -81,10 +81,13 @@ final class DesignParts {
 
 extension App {
     // The sidebar and header use the editor's background colour.
-    var chrome:NSColor { style.bg }
+    // The note is a sheet on a slightly darker window.
+    var chrome:NSColor { style.bg.blended(withFraction:style.dark ? 0.17:0.03,of:.black) ?? style.bg }
+    // Keep lines within the focus width outside focus mode too. On unless turned off.
+    var limitWidth:Bool { !dict.bool(forKey:"wideLines") }
     var headerTabs:Bool { workspaceFree || design.horizontalTabs }
     // Round the corners of a content view where it meets a corner of the card.
-    private func fit(_ view:NSView?,_ card:NSRect) {
+    func fit(_ view:NSView?,_ card:NSRect) {
         guard let view else { return }
         view.wantsLayer = true
         guard let layer = view.layer else { return }
@@ -149,7 +152,8 @@ extension App {
         window.isMovableByWindowBackground = true
     }
     func refreshDesign() {
-        let d = design, c = chrome
+        // Focus mode has no sheet, so the whole window takes the editor's colour.
+        let d = design, c = focusVisible ? style.bg:chrome
         window.backgroundColor = c
         canvas.fill(c)
         modes.selectedSegmentBezelColor = style.fg.withAlphaComponent(0.28)
@@ -174,6 +178,9 @@ extension App {
         book.rowInset = 0
         book.textDrop = 2
         book.rowColor = style.fg.withAlphaComponent(0.10)
+#if EXPERIMENT
+        refreshExperiment()
+#endif
     }
     // Window buttons: inset from the corner and centred in the header, with the
     // system's own spacing between them. Returns the right edge of the last one.
@@ -277,7 +284,11 @@ extension App {
             let width = min(500,max(300,card.width-36))
             findBar.frame = NSRect(x:card.maxX-width-18,y:card.minY+12,width:width,height:findBar.barHeight)
         }
+#if EXPERIMENT
+        let height = max(1,card.maxY-y-arrangeFooter(card))
+#else
         let height = max(1,card.maxY-y)
+#endif
         if let currentPage {
             currentPage.frame = NSRect(x:card.minX,y:y,width:card.width,height:height)
             fit(currentPage,card)
@@ -294,7 +305,15 @@ extension App {
             n.editor.dimOthers = focus
             let hang = focus ? min(inset,n.editor.textX-5):0
             n.scroll.frame = NSRect(x:card.minX+inset-hang,y:y,width:max(1,width-2*inset+hang),height:height)
-            let pad = NSSize(width:focus ? 0:split ? 18:28,height:focus ? max(45,h*0.105):24)
+            // Keep lines at a readable length and centre the column in the sheet.
+            let edge:CGFloat = split ? 18:28
+            let side = limitWidth ? max(edge,((width-column)/2).rounded(.down)):edge
+#if EXPERIMENT
+            let above:CGFloat = 36
+#else
+            let above:CGFloat = 24
+#endif
+            let pad = NSSize(width:focus ? 0:side,height:focus ? max(45,h*0.105):above)
             if n.editor.textContainerInset != pad { n.editor.textContainerInset = pad }
         }
         divider.frame = NSRect(x:x-4,y:y,width:9,height:height)

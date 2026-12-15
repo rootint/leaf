@@ -17,6 +17,10 @@ elif [[ "${1:-}" == "--design" ]]; then
     name="Leaf Metal Design"
     bundle=local.textapp.LeafMetalDesign
     flags=(-D DESIGN)
+elif [[ "${1:-}" == "--experimental" ]]; then
+    name="Leaf Metal Experimental"
+    bundle=local.textapp.LeafMetalExperimental
+    flags=(-D DESIGN -D EXPERIMENT)
 elif [[ "${1:-}" == "--check-features" ]]; then
     name="Leaf Feature Checks"
     bundle=local.textapp.LeafFeatureChecks

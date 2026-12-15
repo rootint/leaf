@@ -231,6 +231,9 @@ extension App {
 #endif
         markEdited(true)
         syncDirtyMark()
+#if EXPERIMENT
+        scheduleStats()
+#endif
         saveDelay?.invalidate()
         if autosaveOn || mustAutosave(n) {
             let delay = mustAutosave(n) ? 1.5:autosaveDelay
@@ -349,6 +352,16 @@ extension App {
 #endif
         if let url = active?.url { closeTab(url) } else { window.performClose(nil) }
     }
+    @objc func closeWindow() { window.performClose(nil) }
+    // A window without a folder has nothing to show once its last tab is gone.
+    func closeIfEmpty() -> Bool {
+        guard workspaceFree, tabs.isEmpty else { return false }
+#if METAL_EDITOR && !BLIND
+        guard pages.isEmpty else { return false }
+#endif
+        window.close()
+        return true
+    }
     func closeTab(_ url:URL,confirmed:Bool = false) {
         guard let i = tabs.firstIndex(of:url) else { return }
 #if METAL_EDITOR && !BLIND
@@ -390,6 +403,7 @@ extension App {
         if let visible, currentPage == nil { showPage(visible); return }
         if active == nil && currentPage == nil, let other = pages.last { showPage(other.tab); return }
 #endif
+        if closeIfEmpty() { return }
         refresh()
     }
     @objc func openFile() {

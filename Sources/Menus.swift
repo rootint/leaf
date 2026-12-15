@@ -40,6 +40,7 @@ extension App {
         add(file,"Save",#selector(save),"s")
         add(file,"Save As…",#selector(saveAs),"s",[.command,.shift])
         add(file,"Close Tab",#selector(closeNote),"w")
+        add(file,"Close Window",#selector(closeWindow),"w",[.command,.shift])
         let edit = menu("Edit")
         for (name,sel,k) in [("Undo","undo:","z"),("Redo","redo:","Z"),("Cut","cut:","x"),("Copy","copy:","c"),("Paste","paste:","v"),("Select All","selectAll:","a")] {
             add(edit,name,NSSelectorFromString(sel),k.lowercased(),k == "Z" ? [.command,.shift]:.command,false)

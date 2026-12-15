@@ -534,7 +534,51 @@ extension App {
             require(tabs == originalTabs,"preserve parent tabs")
             require(App.controllers.count == 1,"closed window removed")
             require(App.menuOwner === self && lineNumbersItem?.target === self,"restore window menus without workspace interference")
+            // A folderless window closes with its last tab. The main window stays open.
+            newWindow()
+            let blank = App.controllers.last!
+            let shortcut = menuBar?.items.compactMap { $0.submenu }.flatMap { $0.items }.first { $0.action == #selector(closeWindow) }
+            require(shortcut?.keyEquivalent == "w" && shortcut?.keyEquivalentModifierMask == [.command,.shift],"Close Window shortcut")
+            blank.closeNote()
+            require(App.controllers.count == 1 && !blank.window.isVisible,"closing the last tab closes a folderless window")
+            window.makeKeyAndOrderFront(nil)
+            require(window.isVisible && tabs == originalTabs && App.menuOwner === self,"main window unaffected")
+            // Untitled notes come back at launch without a saved tab, with the
+            // text typed just before a crash, and quitting never asks about them.
+            let savedRecovery = recoveryFolder
+            recoveryFolder = fm.temporaryDirectory.appendingPathComponent("LeafCheck-Recovery-"+UUID().uuidString,isDirectory:true)
+            try! fm.createDirectory(at:recoveryFolder,withIntermediateDirectories:true)
             try? fm.removeItem(at:draftsFolder)
+            try! fm.createDirectory(at:draftsFolder,withIntermediateDirectories:true)
+            let lost = draftsFolder.appendingPathComponent("Untitled.md").standardizedFileURL
+            let crashed = draftsFolder.appendingPathComponent("Untitled 2.md").standardizedFileURL
+            let emptyDraft = draftsFolder.appendingPathComponent("Untitled 3.md").standardizedFileURL
+            try! "kept for months".write(to:lost,atomically:true,encoding:.utf8)
+            usleep(20000)
+            try! Data().write(to:crashed)
+            try! Data().write(to:emptyDraft)
+            let snapshot = try! JSONEncoder().encode(RecoveryFile(path:crashed.path,text:"typed before the crash",date:Date()))
+            try! snapshot.write(to:recoveryFile(crashed))
+            require(adoptDrafts() == [lost,crashed] && tabs.suffix(2) == [lost,crashed],"untitled notes without a tab are reopened")
+            require((try? String(contentsOf:crashed,encoding:.utf8)) == "typed before the crash" && !fm.fileExists(atPath:recoveryFile(crashed).path),"text typed before a crash is restored")
+            require(!fm.fileExists(atPath:emptyDraft.path) && adoptDrafts().isEmpty,"empty untitled notes are dropped and nothing is added twice")
+            openNote(crashed)
+            require(active?.editor.string == "typed before the crash" && unsaved(crashed),"restored note opens with its text and stays marked unsaved")
+            newWindow()
+            let side = App.controllers.last!
+            side.active!.editor.write("second window",over:NSRange(location:0,length:0))
+            let sideDraft = side.active!.url
+            require(applicationShouldTerminate(NSApp) == .terminateNow,"quitting does not ask about untitled notes")
+            disk.sync {}
+            require((try? String(contentsOf:sideDraft,encoding:.utf8)) == "second window" && fm.fileExists(atPath:lost.path),"untitled notes are kept on quit")
+            side.window.close()
+            window.makeKeyAndOrderFront(nil)
+            closeTab(lost,confirmed:true); closeTab(crashed,confirmed:true)
+            openNote(originalTabs.first!)
+            try? fm.removeItem(at:recoveryFolder)
+            recoveryFolder = savedRecovery
+            try? fm.removeItem(at:draftsFolder)
+            print("PASS untitled notes survive a crash, a restart and quitting")
             print("PASS command discovery, wiki completion, independent windows, assets and first save")
             try? fm.removeItem(at:root)
             print("PASS feature checks")

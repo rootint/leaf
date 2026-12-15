@@ -74,6 +74,9 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
     private let recentTabs = NSSwitch()
     private let autosave = NSSwitch(), saveOnBlur = NSSwitch(), saveDelay = NSTextField()
     private let typewriter = NSSwitch()
+#if DESIGN
+    private let limitWidth = NSSwitch()
+#endif
     private let ligatures = NSSwitch(), numbers = NSSwitch(), sync = NSSwitch(), display = NSSwitch(), anyCase = NSSwitch(), glide = NSSwitch()
     private var faces:FaceMenu?
     private var style:Style { app.style }
@@ -156,6 +159,9 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
         add("Typography","Line height","Multiple of the font height, from 1 to 2.5",spacing)
         add("Typography","Font ligatures","Combine supported character pairs",ligatures)
         add("Writing","Typewriter mode","Keep the current line centered vertically as you type",typewriter)
+#if DESIGN
+        add("Writing","Limit line width","Keep lines within the focus width and centre the text outside focus mode",limitWidth)
+#endif
         add("Writing","Focus width","Writing column in characters, from 32 to 140",columns)
         add("Writing","Scroll preview with editor","Follow the source in split view",sync)
         add("Writing","Focus dimming","Percent to dim other paragraphs in focus mode, 0 to 90. 0 is off",dim)
@@ -199,6 +205,13 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
             updateValues()
             return
         }
+#if DESIGN
+        if sender === limitWidth {
+            app.dict.set(limitWidth.state != .on,forKey:"wideLines")
+            app.arrangeDesign()
+            return
+        }
+#endif
         if sender === recentTabs {
             app.finishTabCycle()
             app.recentControlTab = recentTabs.state == .on
@@ -287,6 +300,9 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
             ligatures.state = style.ligatures ? .on:.off
             anyCase.state = style.ignoreCase ? .on:.off
             typewriter.state = style.typewriter ? .on:.off
+#if DESIGN
+            limitWidth.state = app.limitWidth ? .on:.off
+#endif
             glide.state = style.smoothCaret ? .on:.off
             sync.state = style.sync ? .on:.off
             display.state = app.dict.bool(forKey:"unsyncedMetal") ? .off:.on

@@ -52,7 +52,7 @@ final class FolderWatch {
     }
 }
 
-private struct RecoveryFile:Codable {
+struct RecoveryFile:Codable {
     let path:String, text:String, date:Date
 }
 
@@ -136,7 +136,7 @@ extension App {
         let base = fm.urls(for:.applicationSupportDirectory,in:.userDomainMask).first ?? fm.temporaryDirectory
         return base.appendingPathComponent(Bundle.main.bundleIdentifier ?? "Leaf",isDirectory:true).appendingPathComponent("Recovery",isDirectory:true)
     }
-    private func recoveryFile(_ url:URL) -> URL {
+    func recoveryFile(_ url:URL) -> URL {
         // Stable across launches, unlike hashValue.
         var hash:UInt64 = 1469598103934665603
         for byte in url.path.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }

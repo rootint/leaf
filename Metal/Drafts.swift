@@ -22,8 +22,45 @@ extension App {
             if let folder { draftTargets[url] = folder }
             if mode == .read { mode = .write }
             openNote(url)
+            // Record the tab now, so it is restored even after a crash.
+            saveSession()
             return url
         } catch { showError(error); return nil }
+    }
+    // Untitled notes survive anything short of deleting them by hand. At launch,
+    // put back text that was typed just before a crash, then reopen every
+    // untitled note that has text and no tab: after a crash the saved session
+    // can be older than the note, and notes from other windows have no session.
+    @discardableResult func adoptDrafts() -> [URL] {
+        for item in pendingRecoveries() where isDraft(item.note) {
+            do {
+                try fm.createDirectory(at:draftsFolder,withIntermediateDirectories:true)
+                try item.text.write(to:item.note,atomically:true,encoding:.utf8)
+                try? fm.removeItem(at:item.file)
+            } catch { continue }
+        }
+        // Oldest first, the order in which they were created.
+        let keys:Set<URLResourceKey> = [.isRegularFileKey,.fileSizeKey,.creationDateKey]
+        let found:[URL] = (try? fm.contentsOfDirectory(at:draftsFolder,includingPropertiesForKeys:Array(keys))) ?? []
+        var dated = [(url:URL,date:Date)]()
+        for url in found {
+            let date:Date = (try? url.resourceValues(forKeys:keys))?.creationDate ?? .distantPast
+            dated.append((url.standardizedFileURL,date))
+        }
+        dated.sort { a,b in
+            if a.date != b.date { return a.date < b.date }
+            return a.url.lastPathComponent.localizedStandardCompare(b.url.lastPathComponent) == .orderedAscending
+        }
+        let files:[URL] = dated.map { $0.url }
+        var added = [URL]()
+        for url in files where !tabs.contains(url) {
+            guard let values = try? url.resourceValues(forKeys:keys), values.isRegularFile == true else { continue }
+            // An empty untitled note with no tab holds nothing to keep.
+            if (values.fileSize ?? 0) == 0 { try? fm.removeItem(at:url); continue }
+            tabs.append(url)
+            added.append(url)
+        }
+        return added
     }
     private func draftText(_ url:URL) -> String {
         if let n = notes[url] { return n.editor.string }

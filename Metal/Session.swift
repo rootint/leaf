@@ -140,6 +140,7 @@ extension App {
         pages.removeAll { $0 === page }
         tabHistory.removeAll { $0 == .page(page.tab) }
         if selected,let remaining = pages.last { showPage(remaining.tab); return }
+        if closeIfEmpty() { return }
         refresh()
         if selected { takeFocus() }
     }
