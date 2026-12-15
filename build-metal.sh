@@ -16,6 +16,11 @@ elif [[ "${1:-}" == "--check-features" ]]; then
     name="Leaf Feature Checks"
     bundle=local.textapp.LeafFeatureChecks
     metal=(${metal:#Metal/Check.swift} Tests/FeatureChecks.swift)
+    if [[ "${2:-}" == "--design" ]]; then
+        name="Leaf Design Feature Checks"
+        bundle=local.textapp.LeafDesignFeatureChecks
+        flags=(-D DESIGN)
+    fi
 fi
 app="$PWD/$name.app"
 cache="${TMPDIR:-/private/tmp}/LeafMetalBuild-$UID"

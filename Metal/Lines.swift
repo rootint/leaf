@@ -96,6 +96,7 @@ extension Editor {
         collapseCarets()
         typing = nil
         move(to:buffer.offsets.before(i)+min(max(0,column-1),length))
+        if style.typewriter { return true }
         // Centre the target instead of leaving it at the edge of the view.
         let y = padY+CGFloat(layoutEngine.locate(head).visual)*lineH
         scrollTo(y-bounds.height/2+lineH/2)

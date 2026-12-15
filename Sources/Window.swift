@@ -28,6 +28,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     var tabs = [URL]()
     var recency = [URL]()
 #if METAL_EDITOR && !BLIND
+    var recentControlTab = Style.defaults.bool(forKey:"recentControlTab")
+    var tabHistory = [TabID]()
+    var cyclingTabs = false
     var positions = [URL:TabPosition]()
     var closedTabs = [TabPosition]()
     var pendingPreviewY:CGFloat?
@@ -67,7 +70,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     let folderTitle = NSTextField(labelWithString:"")
     let empty = NSTextField(labelWithString:"")
     let tabsView = Panel()
+#if DESIGN
+    let tabsScroll = DesignTabScroll()
+#else
     let tabsScroll = NSScrollView()
+#endif
     let modes = NSSegmentedControl()
 #if BLIND
     let trials = NSSegmentedControl()
@@ -182,6 +189,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     func windowDidResignKey(_ notification:Notification) {
         if active?.dirty == true { startSave() }
 #if METAL_EDITOR && !BLIND
+        finishTabCycle()
         currentPage?.cancelRecording()
         saveSession()
 #endif
@@ -268,18 +276,31 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
 #endif
         }
         NotificationCenter.default.addObserver(self,selector:#selector(scrollChanged(_:)),name:NSView.boundsDidChangeNotification,object:nil)
-        keys = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
-            guard let self,event.window === self.window else { return event }
+        var events:NSEvent.EventTypeMask = .keyDown
+#if METAL_EDITOR && !BLIND
+        events.formUnion([.flagsChanged,.leftMouseDown,.rightMouseDown,.otherMouseDown])
+#endif
+        keys = NSEvent.addLocalMonitorForEvents(matching:events) { [weak self] event in
+            guard let self else { return event }
+#if METAL_EDITOR && !BLIND
+            if event.type != .keyDown {
+                if event.type != .flagsChanged || !event.modifierFlags.contains(.control) { self.finishTabCycle() }
+                return event
+            }
+#endif
+            guard event.window === self.window else { return event }
             let flags = event.modifierFlags.intersection([.command,.option,.control,.shift])
 #if METAL_EDITOR && !BLIND
+            let controlTab = event.keyCode == 48 && (flags == .control || flags == [.control,.shift])
+            if !controlTab { self.finishTabCycle() }
             if self.currentPage?.handle(event) == true { return nil }
             if event.keyCode == 53, let e = self.active?.editor, self.window.firstResponder === e, !e.hasMarkedText(), e.collapseCarets() { return nil }
             if event.keyCode == 53 && !self.findBar.isHidden {
                 self.findBar.dismiss()
                 return nil
             }
-            if event.keyCode == 48 && (flags == .control || flags == [.control,.shift]) {
-                self.switchTab(flags.contains(.shift) ? -1:1)
+            if controlTab {
+                self.controlTab(backwards:flags.contains(.shift))
                 return nil
             }
 #endif
@@ -304,6 +325,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         window.representedURL = showingPage ? nil:active?.url
 #if METAL_EDITOR && !BLIND
         if let currentPage { window.title = currentPage.tab.title }
+        recordTabVisit()
 #endif
         canvas.fill(style.bg)
         top.fill(style.bg)

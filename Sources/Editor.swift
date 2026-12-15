@@ -21,6 +21,7 @@ struct Style {
     var ligatures = !defaults.bool(forKey:"noLigatures")
     // ⌘D adds the next occurrence in any letter case. On unless turned off.
     var ignoreCase = !defaults.bool(forKey:"selectMatchCase")
+    var typewriter = defaults.bool(forKey:"typewriter")
     var smoothCaret = !defaults.bool(forKey:"noSmoothCaret")
     // How much focus mode dims the other paragraphs, in percent. 0 turns it off.
     var focusDim = defaults.object(forKey:"focusDim") == nil ? 60:min(90,max(0,defaults.integer(forKey:"focusDim")))
@@ -137,6 +138,7 @@ struct Style {
         let d = Self.defaults
         d.set(theme,forKey:"theme"); d.set(!dark,forKey:"light"); d.set(family,forKey:"font"); d.set(size,forKey:"size")
         d.set(face,forKey:"fontFace"); d.set(Double(lineHeight),forKey:"lineHeight"); d.set(columns,forKey:"columns")
+        d.set(typewriter,forKey:"typewriter")
         d.set(!sync,forKey:"noSync"); d.set(!ligatures,forKey:"noLigatures"); d.set(!ignoreCase,forKey:"selectMatchCase"); d.set(!smoothCaret,forKey:"noSmoothCaret"); d.set(focusDim,forKey:"focusDim"); d.set(lineNumbers,forKey:"lineNumbers")
     }
 }

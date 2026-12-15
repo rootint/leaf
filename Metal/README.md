@@ -6,7 +6,8 @@
 
 - Start in the source editor with Comic Code Ligatures. ⌘, changes the font, weight, size, line height, ligatures, line numbers, theme and focus width. Weight lists the upright faces installed for the chosen family. Line height is a multiple of the font's natural line height, from 1.0 to 2.5.
 - Theme → RandoM uses the colours of the RandoM Sublime Text colour scheme: a colour per heading level, emphasis colours with dim markers, bold and italic faces, a current-line highlight and a neutral selection. Graphite and Paper keep their original colours. [Markdown test.md](../Metal%20Notes/Markdown%20test.md) exercises each Markdown feature in the source and the preview.
-- ⌥⌘L or View → Line Numbers shows or hides the gutter. Wrapped rows have no number, and the current line is brighter. In focus mode the numbers sit in the left margin.
+- ⌥⌘L or View → Line Numbers shows or hides the gutter. Wrapped rows have no number, and the current line is brighter. Focus mode hides the numbers.
+- Enable **Settings (⌘,) → Writing → Typewriter mode** to keep the current row vertically centered, including wrapped lines. You can scroll or select with the mouse. Typing or moving the caret with the keyboard resumes centering.
 - Use ⇧⌘F for a centered writing column and Escape to return. ⌃⌘F toggles native full screen.
 - ⇧⌘V shows reading view. ⌥⌘V splits the window. Preview is a separate AppKit text view and supports Markdown tables and local images.
 - Autosave waits for a 1.5-second typing pause, with a 10-second limit during continuous typing. Changing windows, switching notes, closing and quitting still trigger saves. ⌘S saves immediately.
@@ -14,6 +15,8 @@
 ## Session and navigation
 
 Leaf saves your tab order, active note, selections, scroll positions, split width, view mode and focus mode when the window loses focus or you quit. It skips missing files and loads the other tabs as you select them. A session stores paths, pinned tabs and view state. Undo history does not survive a restart. Wrapped lines can shift slightly when the window size or font changes.
+
+By default, Control-Tab follows the visible tab order. Turn on **Settings (⌘,) → Navigation → Control-Tab in recent order** to switch back to the last tab you used. Hold Control and press Tab repeatedly to go further back, or add Shift to reverse direction. Release Control to choose the tab. ⇧⌘[ and ⇧⌘] still follow the visible order.
 
 Right-click in the editor for clipboard and Markdown commands. Right-click a tab or a sidebar item to rename, duplicate, move or trash it, reveal it in Finder or copy its path. The sidebar menu also creates notes and folders. Open tabs follow a renamed or moved file, including files inside a renamed folder. Leaf saves the active note before any of these operations.
 
@@ -87,7 +90,7 @@ This is an experimental editor. Mixed-direction text selection, unusual input me
 
 ## Local builds and tests
 
-For functional checks of session restoration, Markdown editing, search and undo, run `./build-metal.sh --check-features` and open Leaf Feature Checks.app. It uses disposable notes and writes [FeatureCheck.log](../FeatureCheck.log).
+For functional checks of session restoration, Markdown editing, search and undo, run `./build-metal.sh --check-features` and open Leaf Feature Checks.app. For the Design layout, run `./build-metal.sh --check-features --design` and open Leaf Design Feature Checks.app. Each build uses disposable notes and writes [FeatureCheck.log](../FeatureCheck.log).
 
 Run from the textapp directory with Xcode selected.
 
@@ -113,4 +116,6 @@ swiftc -D METAL_EDITOR -O -import-objc-header Sources/Markdown.h Sources/Syntax.
 
 ## Leaf Metal Design
 
-`./build-design.sh` builds **Leaf Metal Design.app** from the same sources with the `DESIGN` flag. Features, shortcuts and file handling are identical to Leaf Metal. Only the window layout differs: the window uses one tinted chrome colour, the note sits in a rounded card, and tabs are a vertical list in the sidebar above the folder tree, with pinned tabs first. The search field opens Quick Open. Hiding the sidebar also hides the tabs; Control-Tab and ⌘1–9 still switch. The layout code is in `Metal/Design.swift`. The app has its own settings domain, `local.textapp.LeafMetalDesign`.
+`./build-design.sh` builds **Leaf Metal Design.app** from the same sources with the `DESIGN` flag. The app has its own settings domain, `local.textapp.LeafMetalDesign`. The layout code is in `Metal/Design.swift`.
+
+By default, tabs appear above the folder tree. Turn on **Settings (⌘,) → Appearance → Horizontal tabs** to move tabs, New Note and Quick Open to the header. The sidebar then shows just the folder. ⌘B hides the folder while keeping the top tabs visible. Scroll across the tabs or use the down arrow to see all open tabs when they overflow. Focus mode hides both layouts.

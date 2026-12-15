@@ -308,6 +308,7 @@ extension App {
         closedTabs.append(positions.removeValue(forKey:url) ?? TabPosition(url))
 #if METAL_EDITOR && !BLIND
         pinned.remove(url)
+        tabHistory.removeAll { $0 == .note(url) }
         missing.remove(url)
         discardDraft(url)
 #endif

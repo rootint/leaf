@@ -68,6 +68,11 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
     private var confirmReset = false
     private let family = NSPopUpButton(), weight = NSPopUpButton(), theme = NSPopUpButton()
     private let size = NSTextField(), spacing = NSTextField(), columns = NSTextField(), dim = NSTextField()
+#if DESIGN
+    private let horizontalTabs = NSSwitch()
+#endif
+    private let recentTabs = NSSwitch()
+    private let typewriter = NSSwitch()
     private let ligatures = NSSwitch(), numbers = NSSwitch(), sync = NSSwitch(), display = NSSwitch(), anyCase = NSSwitch(), glide = NSSwitch()
     private var faces:FaceMenu?
     private var style:Style { app.style }
@@ -140,11 +145,16 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
         theme.addItems(withTitles:Style.themes)
         add("Appearance","Color theme","Editor, sidebar and Markdown colors",theme)
         add("Appearance","Line numbers","Show the line number gutter",numbers)
+#if DESIGN
+        add("Appearance","Horizontal tabs","Show tabs at the top and keep the sidebar for files",horizontalTabs)
+#endif
+        add("Navigation","Control-Tab in recent order","Ctrl+Tab returns to the previous tab. Hold Ctrl to keep cycling.",recentTabs)
         add("Typography","Editor font","Choose an installed font family",family)
         add("Typography","Font weight","Available weights for this family",weight)
         add("Typography","Font size","Text size in points, from 12 to 36",size)
         add("Typography","Line height","Multiple of the font height, from 1 to 2.5",spacing)
         add("Typography","Font ligatures","Combine supported character pairs",ligatures)
+        add("Writing","Typewriter mode","Keep the current line centered vertically as you type",typewriter)
         add("Writing","Focus width","Writing column in characters, from 32 to 140",columns)
         add("Writing","Scroll preview with editor","Follow the source in split view",sync)
         add("Writing","Focus dimming","Percent to dim other paragraphs in focus mode, 0 to 90. 0 is off",dim)
@@ -164,6 +174,20 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
         }
     }
     @objc private func settingChanged(_ sender:NSControl) {
+#if DESIGN
+        if sender === horizontalTabs {
+            app.design.horizontalTabs = horizontalTabs.state == .on
+            app.dict.set(app.design.horizontalTabs,forKey:"horizontalTabs")
+            app.drawTabs()
+            return
+        }
+#endif
+        if sender === recentTabs {
+            app.finishTabCycle()
+            app.recentControlTab = recentTabs.state == .on
+            app.dict.set(app.recentControlTab,forKey:"recentControlTab")
+            return
+        }
         if sender === family {
             app.style.family = family.titleOfSelectedItem ?? style.family
             faces?.load(app.style.family)
@@ -174,6 +198,7 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
         } else if sender === theme { app.style.theme = max(0,theme.indexOfSelectedItem) }
         else if sender === numbers { app.style.lineNumbers = numbers.state == .on }
         else if sender === ligatures { app.style.ligatures = ligatures.state == .on }
+        else if sender === typewriter { app.style.typewriter = typewriter.state == .on }
         else if sender === sync { app.style.sync = sync.state == .on }
         else if sender === anyCase { app.style.ignoreCase = anyCase.state == .on }
         else if sender === glide { app.style.smoothCaret = glide.state == .on }
@@ -234,9 +259,14 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
             columns.stringValue = String(style.columns)
             dim.stringValue = String(style.focusDim)
             theme.selectItem(at:style.theme)
+            recentTabs.state = app.recentControlTab ? .on:.off
             numbers.state = style.lineNumbers ? .on:.off
+#if DESIGN
+            horizontalTabs.state = app.design.horizontalTabs ? .on:.off
+#endif
             ligatures.state = style.ligatures ? .on:.off
             anyCase.state = style.ignoreCase ? .on:.off
+            typewriter.state = style.typewriter ? .on:.off
             glide.state = style.smoothCaret ? .on:.off
             sync.state = style.sync ? .on:.off
             display.state = app.dict.bool(forKey:"unsyncedMetal") ? .off:.on

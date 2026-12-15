@@ -15,6 +15,7 @@ extension App {
             guard let target = moved(url) else { continue }
             if let i = tabs.firstIndex(of:url) { tabs[i] = target }
             if let i = recency.firstIndex(of:url) { recency[i] = target }
+            if let i = tabHistory.firstIndex(of:.note(url)) { tabHistory[i] = .note(target) }
             if let p = positions.removeValue(forKey:url) { positions[target] = TabPosition(p,movedTo:target) }
             if pinned.remove(url) != nil { pinned.insert(target) }
             if let n = notes.removeValue(forKey:url) {

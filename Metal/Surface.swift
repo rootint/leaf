@@ -29,6 +29,8 @@ final class Editor: NSView, NSTextInputClient {
     var searchString = ""
 #endif
     var scrollY:CGFloat = 0
+    private(set) var followsCaret = true
+    private var selectingWithMouse = false
     var dragHandle:CGFloat?
     // Focus mode dims every paragraph except the one being edited.
     var dimOthers = false { didSet { if dimOthers != oldValue { schedule() } } }
@@ -94,7 +96,8 @@ final class Editor: NSView, NSTextInputClient {
     // Left edge of the text. Numbers use the existing margin when it is wide enough.
     var textX:CGFloat { max(padX,gutter) }
     private var layoutX:CGFloat = -1
-    var padY:CGFloat { textContainerInset.height }
+    // Give the first and last rows enough room to reach the middle.
+    var padY:CGFloat { style.typewriter ? max(0,(bounds.height-lineH)/2):textContainerInset.height }
     var lineH:CGFloat { layoutEngine.height }
     var maxY:CGFloat { max(0,2*padY+CGFloat(buffer.visual.total)*lineH-bounds.height) }
     var scrollFraction:CGFloat { scrollY/max(1,maxY) }
@@ -177,7 +180,10 @@ final class Editor: NSView, NSTextInputClient {
         schedule()
     }
     func apply(_ newStyle:Style) {
+        let leavingTypewriter = style.typewriter && !newStyle.typewriter
+        let oldPadding = padY
         layoutEngine = Typesetter(buffer,newStyle)
+        if leavingTypewriter { scrollY = max(0,scrollY+padY-oldPadding) }
         resized()
         scrollRangeToVisible(selectedRange())
     }
@@ -192,7 +198,8 @@ final class Editor: NSView, NSTextInputClient {
         CATransaction.commit()
         layoutX = textX
         layoutEngine.resize(bounds.width-textX-padX-3)
-        scrollY = min(scrollY,maxY)
+        if style.typewriter && followsCaret { centerCaret() }
+        else { scrollY = min(scrollY,maxY) }
         schedule()
     }
     func schedule() {
@@ -352,8 +359,28 @@ final class Editor: NSView, NSTextInputClient {
         }
         if ok { frames += 1 } else { drawing = false }
     }
+    private func centerCaret() {
+        let caret = layoutEngine.locate(head)
+        // Unseen paragraphs have estimated heights. Measure only those above
+        // the caret that will be visible, then use the updated row index.
+        var needed = Int(ceil(padY/lineH))-caret.sub
+        var i = caret.line
+        while needed > 0 && i > 0 {
+            i -= 1
+            needed -= layoutEngine.rows(i).count
+        }
+        scrollY = CGFloat(buffer.visual.before(caret.line)+caret.sub)*lineH
+    }
     func scrollRangeToVisible(_ r:NSRange) {
         let target = r == selectedRange() ? head:r.location
+        if style.typewriter {
+            followsCaret = !selectingWithMouse && target == head
+            if followsCaret {
+                centerCaret()
+                onScroll?()
+                return
+            }
+        }
         let y = padY+CGFloat(layoutEngine.locate(target).visual)*lineH
         if y-scrollY < 2 { scrollY = max(0,y-lineH) }
         else if y+lineH > scrollY+bounds.height-2 { scrollY = y+lineH*2-bounds.height }
@@ -378,6 +405,7 @@ final class Editor: NSView, NSTextInputClient {
         return target
     }
     func scrollTo(_ y:CGFloat) {
+        followsCaret = false
 #if DESIGN
         let before = scrollY
         scrollY = settled(y)
@@ -396,7 +424,11 @@ final class Editor: NSView, NSTextInputClient {
         return layoutEngine.position(y,x:point.x-textX)
     }
 #if !BLIND
-    override func menu(for event:NSEvent) -> NSMenu? { editingMenu(at:convert(event.locationInWindow,from:nil)) }
+    override func menu(for event:NSEvent) -> NSMenu? {
+        selectingWithMouse = true
+        defer { selectingWithMouse = false }
+        return editingMenu(at:convert(event.locationInWindow,from:nil))
+    }
 #endif
     override func mouseDown(with event:NSEvent) {
         window?.makeFirstResponder(self)
@@ -408,6 +440,8 @@ final class Editor: NSView, NSTextInputClient {
             mouseDragged(with:event)
             return
         }
+        selectingWithMouse = true
+        defer { selectingWithMouse = false }
         let pos = characterIndexForInsertion(at:point)
 #if !BLIND
         typing = nil
@@ -431,6 +465,8 @@ final class Editor: NSView, NSTextInputClient {
 #endif
         if pt.y < 0 { scrollY = max(0,scrollY+pt.y) }
         if pt.y > bounds.height { scrollY = min(maxY,scrollY+pt.y-bounds.height) }
+        selectingWithMouse = true
+        defer { selectingWithMouse = false }
         move(to:characterIndexForInsertion(at:pt),extend:true)
     }
 #if DESIGN

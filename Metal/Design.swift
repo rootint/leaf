@@ -2,7 +2,7 @@
 import AppKit
 
 // The Leaf Metal Design look: one tinted chrome colour for the window, the
-// note in a rounded card, and tabs as a vertical list in the sidebar.
+// note in a rounded card, and tabs in the sidebar or the header.
 
 // Draws the card's hairline over the content. The content views round their
 // own corners, because the chrome behind them is translucent.
@@ -19,13 +19,31 @@ final class CardFrame: NSView {
     }
 }
 
-// A sidebar row with a rounded highlight on hover and for the current tab.
+// A mouse wheel and a two-finger swipe can both pan a crowded header.
+final class DesignTabScroll: NSScrollView {
+    var horizontal = false
+    override func scrollWheel(with event:NSEvent) {
+        guard horizontal, let documentView else { super.scrollWheel(with:event); return }
+        let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
+        let delta = (abs(dx) > abs(dy) ? dx:dy)*(event.hasPreciseScrollingDeltas ? 1:32)
+        let limit = max(0,documentView.frame.width-contentSize.width)
+        contentView.scroll(to:NSPoint(x:(contentView.bounds.minX-delta).clamped(0...limit),y:0))
+        reflectScrolledClipView(contentView)
+    }
+}
+
+// A tab with a rounded highlight on hover and for the current tab.
 final class HoverRow: Panel {
     var button:TabButton?
     var accessory:NSButton?
     var current = false, keepAccessory = false
     var tint = NSColor.white
     private var area:NSTrackingArea?
+    // The icon and padding belong to the same click and drag target as the title.
+    override func hitTest(_ point:NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return hit === accessory ? hit:button ?? hit
+    }
     func paint(_ hover:Bool) {
         wantsLayer = true
         layer?.cornerRadius = 8
@@ -44,6 +62,10 @@ final class HoverRow: Panel {
 }
 
 final class DesignParts {
+    var horizontalTabs = Style.defaults.bool(forKey:"horizontalTabs")
+    var stripWidth:CGFloat = 0
+    var selectedTab = NSRect.zero
+    let overflow = NSButton(image:NSImage(systemSymbolName:"chevron.down",accessibilityDescription:"Show all tabs")!,target:nil,action:nil)
     let card = Panel(), frame = CardFrame(), title = NSTextField(labelWithString:"")
     let search = NSButton(title:"",target:nil,action:nil)
     let section = NSTextField(labelWithString:"Tabs")
@@ -104,8 +126,12 @@ extension App {
         sidebar.addSubview(d.searchBox)
         d.section.font = .systemFont(ofSize:11,weight:.semibold)
         sidebar.addSubview(d.section)
-        sidebar.addSubview(tabsScroll)
-        tabsScroll.hasVerticalScroller = true
+        d.overflow.target = self
+        d.overflow.action = #selector(showTabList(_:))
+        d.overflow.toolTip = "Show all tabs"
+        d.overflow.isBordered = false
+        d.overflow.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:11,weight:.medium)
+        top.addSubview(d.overflow)
         tabsScroll.autohidesScrollers = true
         tabsScroll.scrollerStyle = .overlay
         folderTitle.font = .systemFont(ofSize:11,weight:.semibold)
@@ -131,7 +157,7 @@ extension App {
         d.frame.needsDisplay = true
         d.title.stringValue = window.title
         d.title.textColor = style.fg.withAlphaComponent(0.85)
-        d.searchBox.layer?.backgroundColor = style.fg.withAlphaComponent(0.07).cgColor
+        d.overflow.contentTintColor = style.dim
         d.searchIcon.contentTintColor = style.dim
         d.searchLabel.textColor = style.dim
         d.section.textColor = style.dim
@@ -161,36 +187,55 @@ extension App {
         }
         let cardX = showSide ? left:margin
         let card = NSRect(x:cardX,y:header,width:max(1,w-cardX-margin),height:max(1,h-header-margin))
-        // Sidebar: toggle, search, tabs, then the folder tree.
+        // The sidebar toggle stays beside the window buttons.
         sidebar.frame = NSRect(x:0,y:0,width:left,height:h)
         let toggle = actions[2], host:NSView = showSide ? sidebar:top
         if toggle.superview !== host { host.addSubview(toggle) }
         toggle.frame = showSide ? NSRect(x:left-35,y:cy,width:30,height:28):NSRect(x:lights+10,y:cy,width:30,height:28)
         let inner = max(1,left-20)
-        d.searchBox.frame = NSRect(x:10,y:header+4,width:inner,height:32)
-        d.searchIcon.frame = NSRect(x:10,y:8,width:16,height:16)
-        d.searchLabel.frame = NSRect(x:33,y:8,width:max(1,inner-41),height:17)
-        d.search.frame = d.searchBox.bounds
-        d.section.frame = NSRect(x:19,y:header+52,width:inner-20,height:15)
-        let listTop:CGFloat = header+73, room = max(64,h-listTop-8)
-        let tabsHeight = min(tabListHeight,(room*0.5).rounded())
-        tabsScroll.frame = NSRect(x:10,y:listTop,width:inner,height:tabsHeight)
-        let filesTop = listTop+tabsHeight+18
-        folderTitle.frame = NSRect(x:19,y:filesTop,width:max(1,left-96),height:15)
-        // The glyphs are centred in their buttons, so the frames overhang the
-        // rows' right edge by the glyph's margin.
-        actions[0].frame = NSRect(x:left-58,y:filesTop-6,width:26,height:26)
-        actions[1].frame = NSRect(x:left-31,y:filesTop-6,width:26,height:26)
+        let horizontal = d.horizontalTabs
+        let filesTop:CGFloat
+        if horizontal {
+            filesTop = header+10
+        } else {
+            d.searchBox.frame = NSRect(x:10,y:header+4,width:inner,height:32)
+            d.section.frame = NSRect(x:19,y:header+52,width:max(1,inner-20),height:15)
+            let listTop = header+73, room = max(64,h-listTop-8)
+            let tabsHeight = min(tabListHeight,(room*0.5).rounded())
+            tabsScroll.frame = NSRect(x:10,y:listTop,width:inner,height:tabsHeight)
+            filesTop = listTop+tabsHeight+18
+            actions[1].frame = NSRect(x:left-31,y:filesTop-6,width:26,height:26)
+        }
+        let folderX = left-(horizontal ? 31:58)
+        folderTitle.frame = NSRect(x:19,y:filesTop,width:max(1,folderX-26),height:15)
+        actions[0].frame = NSRect(x:folderX,y:filesTop-6,width:26,height:26)
         book.scroll.frame = NSRect(x:10,y:filesTop+24,width:inner,height:max(1,h-filesTop-32))
-        // Header: title on the left, view controls on the right.
+
+        // Use the existing title area for tabs so the note keeps its full height.
         let topX = showSide ? left:0, area = w-topX
         top.frame = NSRect(x:topX,y:0,width:area,height:header)
         actions[4].frame = NSRect(x:area-margin-32,y:cy,width:30,height:28)
         actions[3].frame = NSRect(x:area-margin-66,y:cy,width:30,height:28)
-        // No view switcher in this design. The menu and shortcuts change the view.
         modes.isHidden = true
         let titleX:CGFloat = showSide ? 8:lights+50
-        d.title.frame = NSRect(x:titleX,y:centre-8.5,width:max(1,area-titleX-(showingPage ? 60:96)),height:17)
+        if horizontal {
+            let controls = showingPage ? actions[4].frame.minX:actions[3].frame.minX
+            d.searchBox.frame = NSRect(x:controls-34,y:cy,width:30,height:28)
+            actions[1].frame = NSRect(x:controls-68,y:cy,width:30,height:28)
+            let available = max(1,actions[1].frame.minX-titleX-6)
+            let overflow = d.stripWidth > available
+            d.overflow.isHidden = !overflow
+            d.overflow.frame = NSRect(x:titleX+available-26,y:cy,width:26,height:28)
+            let width = max(1,available-(overflow ? 30:0))
+            let resized = tabsScroll.frame.width != width
+            tabsScroll.frame = NSRect(x:titleX,y:centre-15,width:width,height:30)
+            if resized && !d.selectedTab.isEmpty { tabsView.scrollToVisible(d.selectedTab) }
+        } else {
+            d.title.frame = NSRect(x:titleX,y:centre-8.5,width:max(1,area-titleX-(showingPage ? 60:96)),height:17)
+        }
+        d.searchIcon.frame = NSRect(x:horizontal ? 7:10,y:horizontal ? 6:8,width:16,height:16)
+        d.searchLabel.frame = NSRect(x:33,y:8,width:max(1,inner-41),height:17)
+        d.search.frame = d.searchBox.bounds
         d.card.frame = card
         d.frame.frame = card
         empty.frame = NSRect(x:card.minX,y:card.midY-15,width:card.width,height:30)
@@ -233,17 +278,45 @@ extension App {
             }
         }
     }
-    // Tabs as rows: pinned first, a hairline, the rest, then New Note.
+    @objc func showTabList(_ sender:NSButton) {
+        let menu = NSMenu()
+        for row in tabsView.subviews.compactMap({ $0 as? HoverRow }) {
+            guard let button = row.button, button.tag < tabCount else { continue }
+            let item = menu.addItem(withTitle:button.title,action:#selector(chooseTab(_:)),keyEquivalent:"")
+            item.target = self
+            item.tag = button.tag
+            item.toolTip = button.toolTip
+            item.state = row.current ? .on:.off
+        }
+        menu.popUp(positioning:nil,at:NSPoint(x:0,y:sender.bounds.maxY),in:sender)
+    }
+    @objc func chooseTab(_ item:NSMenuItem) { selectTab(item.tag) }
+
     func drawDesignTabs() {
-        arrangeDesign()
+        let d = design, horizontal = d.horizontalTabs
+        let host = horizontal ? top:sidebar
+        if tabsScroll.superview !== host || tabsScroll.horizontal != horizontal {
+            for view in [tabsScroll,d.searchBox,actions[1]] as [NSView] where view.superview !== host { host.addSubview(view) }
+            tabsScroll.horizontal = horizontal
+            tabsScroll.hasVerticalScroller = !horizontal
+            tabsScroll.contentView.scroll(to:.zero)
+        }
+        d.title.isHidden = horizontal
+        d.section.isHidden = horizontal
+        d.searchLabel.isHidden = horizontal
+        d.searchBox.layer?.backgroundColor = style.fg.withAlphaComponent(horizontal ? 0:0.07).cgColor
+        d.overflow.isHidden = true
+        if !horizontal { arrangeDesign() }
         tabsView.subviews.forEach { $0.removeFromSuperview() }
-        let width = max(1,tabsScroll.bounds.width)
-        var y:CGFloat = 0
+        var offset:CGFloat = 0
         var selected = NSRect.zero
         var labels = tabs.map { (name:$0.deletingPathExtension().lastPathComponent,tip:$0.path,current:!showingPage && $0 == active?.url,icon:"doc.text") }
         labels += pages.map { ($0.tab.title,$0.tab.title,$0 === currentPage,$0.tab.symbol) }
         func row(_ name:String,_ icon:String,_ current:Bool,_ action:Selector,_ tag:Int) -> HoverRow {
-            let r = HoverRow(frame:NSRect(x:0,y:y,width:width,height:30))
+            let font = NSFont.systemFont(ofSize:13,weight:current ? .medium:.regular)
+            let width = horizontal ? (ceil((name as NSString).size(withAttributes:[.font:font]).width)+64).clamped(106...216):max(1,tabsScroll.bounds.width)
+            let r = HoverRow(frame:NSRect(x:horizontal ? offset:0,y:horizontal ? 0:offset,width:width,height:30))
+            offset += horizontal ? width+3:32
             r.current = current
             r.tint = style.fg
             let image = NSImageView(frame:NSRect(x:9,y:7,width:16,height:16))
@@ -255,9 +328,9 @@ extension App {
             b.isBordered = false
             b.tag = tag
             b.alignment = .left
-            b.font = .systemFont(ofSize:13,weight:current ? .medium:.regular)
+            b.font = font
             b.contentTintColor = current ? style.fg:style.fg.withAlphaComponent(0.72)
-            b.lineBreakMode = .byTruncatingTail
+            b.lineBreakMode = horizontal ? .byTruncatingMiddle:.byTruncatingTail
             b.frame = NSRect(x:31,y:4,width:max(1,width-31-28),height:22)
             r.addSubview(b)
             r.button = b
@@ -278,24 +351,32 @@ extension App {
             close.contentTintColor = style.dim
             close.tag = i
             close.toolTip = "Close "+label.name
-            close.frame = NSRect(x:width-25,y:6,width:18,height:18)
+            close.frame = NSRect(x:r.bounds.width-25,y:6,width:18,height:18)
             r.addSubview(close)
+            r.keepAccessory = horizontal && label.current
             r.accessory = close
             r.paint(false)
             if label.current { selected = r.frame }
-            y += 32
             if hasPinDivider && i == pinned.count-1 {
-                let line = Panel(frame:NSRect(x:9,y:y+3,width:max(1,width-18),height:1))
+                let frame = horizontal ? NSRect(x:offset+3,y:6,width:1,height:18)
+                    :NSRect(x:9,y:offset+3,width:max(1,r.bounds.width-18),height:1)
+                let line = Panel(frame:frame)
                 line.fill(style.fg.withAlphaComponent(0.10))
                 tabsView.addSubview(line)
-                y += 11
+                offset += 11
             }
         }
-        let add = row("New Note","plus",false,#selector(newNote),Int.max)
-        add.button?.contentTintColor = style.dim
-        add.paint(false)
-        y += 32
-        tabsView.frame = NSRect(x:0,y:0,width:width,height:max(y,tabsScroll.bounds.height))
+        if horizontal {
+            d.stripWidth = max(0,offset-3)
+            d.selectedTab = selected
+            tabsView.frame = NSRect(x:0,y:0,width:max(1,d.stripWidth),height:30)
+            arrangeDesign()
+        } else {
+            let add = row("New Note","plus",false,#selector(newNote),Int.max)
+            add.button?.contentTintColor = style.dim
+            add.paint(false)
+            tabsView.frame = NSRect(x:0,y:0,width:max(1,tabsScroll.bounds.width),height:max(offset,tabsScroll.bounds.height))
+        }
         if selected != .zero { tabsView.scrollToVisible(selected) }
     }
 }

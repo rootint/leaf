@@ -6,11 +6,14 @@ struct TabPosition: Codable {
     let path:String
     let anchor:Int, head:Int, line:Int
     let rowOffset:CGFloat, previewY:CGFloat
+    // nil for normal scrolling (including older sessions), false for manual scrolling in typewriter mode.
+    let typewriterFollow:Bool?
     init(_ url:URL,editor:Editor? = nil,previewY:CGFloat = 0) {
         path = url.path
         anchor = editor?.anchor ?? 0
         head = editor?.head ?? 0
         self.previewY = previewY
+        typewriterFollow = editor.flatMap { $0.style.typewriter ? $0.followsCaret:nil }
         if let e = editor {
             let first = e.buffer.visual.index(Int(max(0,e.scrollY-e.padY)/e.lineH))
             line = first
@@ -24,15 +27,29 @@ struct TabPosition: Codable {
     init(_ other:TabPosition,movedTo url:URL) {
         path = url.path
         anchor = other.anchor; head = other.head; line = other.line
+        typewriterFollow = other.typewriterFollow
         rowOffset = other.rowOffset; previewY = other.previewY
     }
     func restore(_ e:Editor) {
         e.head = e.buffer.clamp(head)
         e.anchor = e.buffer.clamp(anchor)
+        // A saved scroll offset is only meaningful with the same vertical padding.
+        let modeChanged = e.style.typewriter != (typewriterFollow != nil)
+        if modeChanged || typewriterFollow == true {
+            e.scrollRangeToVisible(e.selectedRange())
+            e.schedule()
+            return
+        }
         let i = min(max(0,line),e.buffer.lines.count-1)
         _ = e.layoutEngine.rows(i)
         e.scrollTo((CGFloat(e.buffer.visual.before(i))+rowOffset)*e.lineH)
     }
+}
+
+// Tab identity survives reordering and eviction from the six-note editor cache.
+enum TabID: Hashable, Codable {
+    case note(URL)
+    case page(PreferenceTab)
 }
 
 struct WorkspaceSession: Codable {
@@ -42,6 +59,7 @@ struct WorkspaceSession: Codable {
     var utilities:[PreferenceTab]?
     var utility:PreferenceTab?
     var pinned:[String]?
+    var history:[TabID]?
     static let key = "workspace.v1"
 }
 
@@ -56,7 +74,7 @@ extension App {
         let state = WorkspaceSession(tabs:tabs.map { positions[$0] ?? TabPosition($0) },
             selected:active?.url.path,mode:mode.rawValue,focus:focus,ratio:ratio,
             utilities:pages.map(\.tab),utility:currentPage?.tab,
-            pinned:tabs.filter { pinned.contains($0) }.map(\.path))
+            pinned:tabs.filter { pinned.contains($0) }.map(\.path),history:tabHistory)
         return try? JSONEncoder().encode(state)
     }
     func saveSession() {
@@ -75,6 +93,8 @@ extension App {
         orderPinned()
         restoredPages = state.utilities ?? []
         restoredPage = state.utility
+        let available = Set(tabs.map(TabID.note)+restoredPages.map(TabID.page))
+        tabHistory = (state.history ?? []).filter { available.contains($0) }
         ratio = state.ratio.clamped(0.25...0.75)
         if !tabs.isEmpty {
             mode = Mode(rawValue:state.mode) ?? .write
@@ -118,6 +138,7 @@ extension App {
         let selected = currentPage === page
         if selected { hidePage() }
         pages.removeAll { $0 === page }
+        tabHistory.removeAll { $0 == .page(page.tab) }
         if selected,let remaining = pages.last { showPage(remaining.tab); return }
         refresh()
         if selected { takeFocus() }
@@ -126,6 +147,38 @@ extension App {
     func selectTab(_ i:Int) {
         if tabs.indices.contains(i) { openNote(tabs[i]) }
         else if pages.indices.contains(i-tabs.count) { showPage(pages[i-tabs.count].tab) }
+    }
+    private var selectedTabID:TabID? {
+        if let currentPage { return .page(currentPage.tab) }
+        return active.map { .note($0.url) }
+    }
+    func recordTabVisit() {
+        // At launch the note behind a restored utility tab opens first.
+        if restoredPage != nil && openRequest == nil && currentPage == nil { return }
+        guard !cyclingTabs, let current = selectedTabID, tabHistory.first != current else { return }
+        tabHistory.removeAll { $0 == current }
+        tabHistory.insert(current,at:0)
+    }
+    func finishTabCycle() {
+        guard cyclingTabs else { return }
+        cyclingTabs = false
+        recordTabVisit()
+    }
+    func controlTab(backwards:Bool) {
+        guard tabCount > 1 else { return }
+        let step = backwards ? -1:1
+        guard recentControlTab else { switchTab(step); return }
+        // Freeze the order until Control is released. Only the final choice
+        // becomes the most recent tab. Include unvisited restored tabs last.
+        let open = tabs.map(TabID.note)+pages.map { TabID.page($0.tab) }
+        var remaining = Set(open)
+        tabHistory = tabHistory.filter { remaining.remove($0) != nil }
+        tabHistory += open.filter { remaining.contains($0) }
+        guard let current = selectedTabID, let i = tabHistory.firstIndex(of:current) else { return }
+        let target = tabHistory[(i+tabHistory.count+step)%tabHistory.count]
+        guard let index = open.firstIndex(of:target) else { return }
+        cyclingTabs = true
+        selectTab(index)
     }
     @objc func cycleTab(_ item:NSMenuItem) { switchTab(item.tag) }
     func switchTab(_ delta:Int) {
