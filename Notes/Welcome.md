@@ -3,7 +3,7 @@ yeah that is very slow
 A quiet place to write in **Markdown**. Your notes are plain files
 in the Notes folder, saved automatically as you type.
 feels good
-## Try it out
+## Try it out rad
 that is hyper fast as well, isn't it
 - Press `⌘N` to create a note or `⌘O` to open a file.
 - Use `⌘⇧O` to choose a folder of your own.

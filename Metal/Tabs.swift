@@ -7,11 +7,10 @@ final class TabButton: NSButton {
         guard let window, let app = window.delegate as? App, app.tabs.indices.contains(tag) else { super.mouseDown(with:event); return }
 #if DESIGN
         let moving:NSView = superview is HoverRow ? superview!:self
-        let horizontal = app.headerTabs
 #else
         let moving:NSView = self
-        let horizontal = true
 #endif
+        let horizontal = app.headerTabs
         let start = event.locationInWindow, origin = moving.frame.origin
         var dragging = false
         while let e = window.nextEvent(matching:[.leftMouseUp,.leftMouseDragged]) {
@@ -34,6 +33,13 @@ final class TabButton: NSButton {
         else { super.otherMouseDown(with:event) }
     }
 }
+
+#if !DESIGN
+extension App {
+    // Outside the Design build the tab strip is always in the header.
+    var headerTabs:Bool { true }
+}
+#endif
 
 extension App {
     // Pinned tabs stay together at the start of the strip.

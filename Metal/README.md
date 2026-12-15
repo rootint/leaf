@@ -10,7 +10,7 @@
 - Enable **Settings (⌘,) → Writing → Typewriter mode** to keep the current row vertically centered, including wrapped lines. You can scroll or select with the mouse. Typing or moving the caret with the keyboard resumes centering.
 - Use ⇧⌘F for a centered writing column and Escape to return. ⌃⌘F toggles native full screen.
 - ⇧⌘V shows reading view. ⌥⌘V splits the window. Preview is a separate AppKit text view and supports Markdown tables and local images.
-- Autosave waits for a 1.5-second typing pause, with a 10-second limit during continuous typing. Changing windows, switching notes, closing and quitting still trigger saves. ⌘S saves immediately.
+- Autosave waits for a 1.5-second typing pause, with a 10-second limit during continuous typing. **Settings (⌘,) → Saving** turns autosave off, changes the delay and controls saving when Leaf loses focus. Switching notes, closing and quitting always save. ⌘S saves immediately. A tab shows a dot in place of its close button while the note has unsaved changes, and an untitled note keeps the dot until it is saved to a file.
 - For a timing comparison, try View → Sync Metal to Display on and off. This setting changes the Metal layer's displaySyncEnabled flag. Sync begins enabled. Disabling sync can allow tearing, and macOS may still synchronize the composited window.
 ## Writing tools
 

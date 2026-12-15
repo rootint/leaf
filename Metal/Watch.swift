@@ -120,8 +120,9 @@ extension App {
                 n.recreate = true
                 n.failure = nil
                 n.revision += 1
-                if n === active { window.isDocumentEdited = true; startSave() }
+                if n === active { markEdited(true); startSave() }
                 else { try? n.flush() }
+                syncDirtyMark()
             } else {
                 n.saved = n.revision
                 clearRecovery(url)

@@ -86,6 +86,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     var reader:NSTextView?
     var preview:NSScrollView?
     var previewDelay:Timer?, saveDelay:Timer?, periodic:Timer?
+    // Tabs currently drawn with the unsaved mark, and how to switch each mark.
+    var dirtyShown = Set<URL>()
+    var tabMarkers = [URL:(Bool)->Void]()
     var previewBlocks:[PreviewBlock]?
     var previewHasTables = false
     var generation = 0 {
@@ -218,7 +221,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     }
     func windowShouldClose(_ sender:NSWindow) -> Bool { finishSession() }
     func windowDidResignKey(_ notification:Notification) {
-        if active?.dirty == true { startSave() }
+        if let n = active, n.dirty, saveOnBlur || mustAutosave(n) { startSave() }
 #if METAL_EDITOR && !BLIND
         finishTabCycle()
         currentPage?.cancelRecording()
@@ -518,6 +521,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         drawDesignTabs()
 #else
         tabsView.subviews.forEach { $0.removeFromSuperview() }
+        tabMarkers.removeAll()
+        dirtyShown = Set(tabs.filter(unsaved))
         var x:CGFloat = 0
         var selected = NSRect.zero
         var labels = tabs.map { (name:$0.lastPathComponent,tip:$0.path,current:!showingPage && $0 == active?.url,icon:String?.none) }
@@ -556,9 +561,19 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
 #endif
             let close = NSButton(image:NSImage(systemSymbolName:isPinned ? "pin.fill":"xmark",accessibilityDescription:isPinned ? "Unpin":"Close")!,target:self,action:closeAction)
             close.isBordered = false
-            close.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:9,weight:.medium)
-            close.contentTintColor = isPinned ? style.accent:style.dim
             close.tag = i
+            // An unsaved note shows a dot where its close button is.
+            let fg = style.fg, rest = isPinned ? style.accent:style.dim
+            let mark:(Bool)->Void = { [weak close] on in
+                let symbol = on ? "circle.fill":isPinned ? "pin.fill":"xmark"
+                close?.image = NSImage(systemSymbolName:symbol,accessibilityDescription:on ? "Unsaved":isPinned ? "Unpin":"Close")
+                close?.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:on ? 7:9,weight:.medium)
+                close?.contentTintColor = on ? fg:rest
+            }
+            if tabs.indices.contains(i) {
+                tabMarkers[tabs[i]] = mark
+                mark(dirtyShown.contains(tabs[i]))
+            } else { mark(false) }
             close.toolTip = (isPinned ? "Unpin ":"Close ")+label.name
             close.frame = NSRect(x:x+width-24,y:12,width:17,height:17)
             tabsView.addSubview(close)

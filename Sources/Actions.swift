@@ -52,7 +52,7 @@ extension App {
 #endif
             book.current = url
             if !isTesting && !secondary { dict.set(url.path,forKey:"last") }
-            window.isDocumentEdited = false
+            markEdited(false)
             generation += 1
             refresh()
 #if METAL_EDITOR && !BLIND
@@ -78,6 +78,45 @@ extension App {
         NSAlert(error:error).runModal()
         pendingChanges = false
     }
+    // Saving preferences. Untitled notes always save to their private drafts folder.
+    var autosaveOn:Bool { !dict.bool(forKey:"noAutosave") }
+    var saveOnBlur:Bool { !dict.bool(forKey:"noSaveOnBlur") }
+    var autosaveDelay:Double {
+        let seconds = dict.double(forKey:"autosaveDelay")
+        return seconds > 0 ? min(60,max(0.5,seconds)):1.5
+    }
+    func mustAutosave(_ n:Note) -> Bool {
+#if METAL_EDITOR && !BLIND
+        return isDraft(n.url)
+#else
+        return false
+#endif
+    }
+    // A note with changes that are not in its file yet. An untitled note
+    // counts as unsaved until it is given a file, like in Sublime Text.
+    func unsaved(_ url:URL) -> Bool {
+#if METAL_EDITOR && !BLIND
+        if isDraft(url) {
+            if let n = notes[url] { return n.editor.buffer.count > 0 }
+            return ((try? fm.attributesOfItem(atPath:url.path))?[.size] as? NSNumber)?.intValue ?? 0 > 0
+        }
+#endif
+        return notes[url]?.dirty == true
+    }
+    // The Design build marks unsaved notes on their tabs only. The system's
+    // dot in the close button makes the title bar lay its buttons out again.
+    func markEdited(_ on:Bool) {
+#if !DESIGN
+        if window.isDocumentEdited != on { window.isDocumentEdited = on }
+#endif
+    }
+    // Update only the marks that changed, without rebuilding the tabs.
+    func syncDirtyMark() {
+        let now = Set(tabs.filter(unsaved))
+        guard now != dirtyShown else { return }
+        for url in now.symmetricDifference(dirtyShown) { tabMarkers[url]?(now.contains(url)) }
+        dirtyShown = now
+    }
     func flush() -> Bool {
 #if METAL_EDITOR && !BLIND
         (reader as? MarkdownReader)?.finishCell()
@@ -89,7 +128,8 @@ extension App {
         guard let n = active,n.dirty else { return true }
         do {
             try n.flush()
-            window.isDocumentEdited = false
+            markEdited(false)
+            syncDirtyMark()
 #if METAL_EDITOR && !BLIND
             clearRecovery(n.url)
 #endif
@@ -163,7 +203,8 @@ extension App {
         cancelSaveTimers()
         n.autosave { [weak self,weak n] in
             guard let self,let n,self.active === n else { return }
-            self.window.isDocumentEdited = n.dirty
+            self.markEdited(n.dirty)
+            self.syncDirtyMark()
 #if METAL_EDITOR && !BLIND
             if !n.dirty { self.clearRecovery(n.url) }
 #endif
@@ -188,12 +229,16 @@ extension App {
         if !findBar.isHidden { findBar.textEdited() }
         scheduleRecovery()
 #endif
-        if !window.isDocumentEdited { window.isDocumentEdited = true }
+        markEdited(true)
+        syncDirtyMark()
         saveDelay?.invalidate()
-        saveDelay = Timer.scheduledTimer(withTimeInterval:1.5,repeats:false) { [weak self] _ in self?.startSave() }
-        // Bound unsaved work even when typing never pauses.
-        if periodic?.isValid != true {
-            periodic = Timer.scheduledTimer(withTimeInterval:10,repeats:false) { [weak self] _ in self?.startSave() }
+        if autosaveOn || mustAutosave(n) {
+            let delay = mustAutosave(n) ? 1.5:autosaveDelay
+            saveDelay = Timer.scheduledTimer(withTimeInterval:delay,repeats:false) { [weak self] _ in self?.startSave() }
+            // Bound unsaved work even when typing never pauses.
+            if periodic?.isValid != true {
+                periodic = Timer.scheduledTimer(withTimeInterval:max(10,delay),repeats:false) { [weak self] _ in self?.startSave() }
+            }
         }
         if previewing { requestPreview() }
     }

@@ -38,6 +38,10 @@ final class HoverRow: Panel {
     var accessory:NSButton?
     var current = false, keepAccessory = false
     var tint = NSColor.white
+    // Shown in place of the close button while the note has unsaved changes.
+    var dot:NSView?
+    var unsaved = false { didSet { if unsaved != oldValue { paint(hovering) } } }
+    private var hovering = false
     private var area:NSTrackingArea?
     // The icon and padding belong to the same click and drag target as the title.
     override func hitTest(_ point:NSPoint) -> NSView? {
@@ -49,7 +53,9 @@ final class HoverRow: Panel {
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
         layer?.backgroundColor = tint.withAlphaComponent(current ? 0.11:hover ? 0.055:0).cgColor
-        accessory?.isHidden = !(hover || keepAccessory)
+        hovering = hover
+        accessory?.isHidden = !(hover || (keepAccessory && !unsaved))
+        dot?.isHidden = !unsaved || hover
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -64,6 +70,7 @@ final class HoverRow: Panel {
 final class DesignParts {
     var horizontalTabs = Style.defaults.bool(forKey:"horizontalTabs")
     var stripWidth:CGFloat = 0
+    var buttonStep:CGFloat = 0
     var selectedTab = NSRect.zero
     let overflow = NSButton(image:NSImage(systemSymbolName:"chevron.down",accessibilityDescription:"Show all tabs")!,target:nil,action:nil)
     let card = Panel(), frame = CardFrame(), title = NSTextField(labelWithString:"")
@@ -103,6 +110,7 @@ extension App {
 
     func buildDesign() {
         let d = design
+        keepWindowButtons()
         canvas.addSubview(d.card,positioned:.below,relativeTo:nil)
         canvas.addSubview(d.frame)
         d.frame.wantsLayer = true
@@ -167,6 +175,38 @@ extension App {
         book.textDrop = 2
         book.rowColor = style.fg.withAlphaComponent(0.10)
     }
+    // Window buttons: inset from the corner and centred in the header, with the
+    // system's own spacing between them. Returns the right edge of the last one.
+    @discardableResult func placeWindowButtons() -> CGFloat {
+        guard let close = window.standardWindowButton(.closeButton), let mini = window.standardWindowButton(.miniaturizeButton),
+              let zoom = window.standardWindowButton(.zoomButton), let bar = close.superview else { return 78 }
+        if design.buttonStep == 0 { design.buttonStep = mini.frame.minX-close.frame.minX }
+        for (i,b) in [close,mini,zoom].enumerated() {
+            let origin = NSPoint(x:18+CGFloat(i)*design.buttonStep,y:max(0,bar.bounds.height-22-b.frame.height/2))
+            if b.frame.origin != origin { b.setFrameOrigin(origin) }
+        }
+        return zoom.frame.maxX
+    }
+    // AppKit lays the title bar out again when the window gains or loses
+    // focus, which puts the buttons back in the corner. Move them back.
+    func keepWindowButtons() {
+        let center = NotificationCenter.default
+        for kind in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton] {
+            guard let b = window.standardWindowButton(kind) else { continue }
+            b.postsFrameChangedNotifications = true
+            center.addObserver(forName:NSView.frameDidChangeNotification,object:b,queue:nil) { [weak self] _ in self?.placeWindowButtons() }
+        }
+        // The system can also swap in a new button, which the observers above
+        // never see. This runs after every event the window handles and only
+        // compares three frames, so it catches that case as well.
+        center.addObserver(forName:NSWindow.didUpdateNotification,object:window,queue:nil) { [weak self] _ in self?.placeWindowButtons() }
+        for name in [NSWindow.didBecomeKeyNotification,NSWindow.didResignKeyNotification,NSWindow.didBecomeMainNotification,NSWindow.didResignMainNotification] {
+            center.addObserver(forName:name,object:window,queue:nil) { [weak self] _ in
+                self?.placeWindowButtons()
+                DispatchQueue.main.async { self?.placeWindowButtons() }
+            }
+        }
+    }
     func arrangeDesign() {
         let w = canvas.bounds.width, h = canvas.bounds.height
         guard w > 0 && h > 0 && actions.count >= 5 else { return }
@@ -174,18 +214,8 @@ extension App {
         let margin:CGFloat = focusVisible ? 0:6
         let left:CGFloat = showSide ? min(250,max(196,w*0.22)).rounded():0
 
-        // Window buttons: inset from the corner and centred in the header,
-        // with the system's own spacing between them.
         let header:CGFloat = focusVisible ? 0:44, centre:CGFloat = 22, cy = centre-14
-        var lights:CGFloat = 78
-        if let close = window.standardWindowButton(.closeButton), let mini = window.standardWindowButton(.miniaturizeButton),
-           let zoom = window.standardWindowButton(.zoomButton), let bar = close.superview {
-            let step = mini.frame.minX-close.frame.minX
-            for (i,b) in [close,mini,zoom].enumerated() {
-                b.setFrameOrigin(NSPoint(x:18+CGFloat(i)*step,y:max(0,bar.bounds.height-centre-b.frame.height/2)))
-            }
-            lights = zoom.frame.maxX
-        }
+        let lights = placeWindowButtons()
         let cardX = showSide ? left:margin
         let card = NSRect(x:cardX,y:header,width:max(1,w-cardX-margin),height:max(1,h-header-margin))
         // The sidebar toggle stays beside the window buttons.
@@ -309,6 +339,8 @@ extension App {
         d.overflow.isHidden = true
         if !horizontal { arrangeDesign() }
         tabsView.subviews.forEach { $0.removeFromSuperview() }
+        tabMarkers.removeAll()
+        dirtyShown = Set(tabs.filter(unsaved))
         var offset:CGFloat = 0
         var selected = NSRect.zero
         var labels = tabs.map { (name:$0.deletingPathExtension().lastPathComponent,tip:$0.path,current:!showingPage && $0 == active?.url,icon:"doc.text") }
@@ -356,6 +388,17 @@ extension App {
             r.addSubview(close)
             r.keepAccessory = horizontal && label.current
             r.accessory = close
+            if tabs.indices.contains(i) {
+                let dot = NSView(frame:NSRect(x:r.bounds.width-19.5,y:11.5,width:7,height:7))
+                dot.wantsLayer = true
+                dot.layer?.cornerRadius = 3.5
+                dot.layer?.backgroundColor = style.fg.withAlphaComponent(0.8).cgColor
+                dot.toolTip = "Unsaved changes"
+                r.addSubview(dot)
+                r.dot = dot
+                r.unsaved = dirtyShown.contains(tabs[i])
+                tabMarkers[tabs[i]] = { [weak r] on in r?.unsaved = on }
+            }
             r.paint(false)
             if label.current { selected = r.frame }
             if hasPinDivider && i == pinned.count-1 {

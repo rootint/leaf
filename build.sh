@@ -1,6 +1,11 @@
 #!/bin/zsh
 set -eu
 cd "${0:A:h}"
+# Keep middle-dot separators out of the interface. Never scan notes or user data.
+if LC_ALL=C grep -nF "$(printf '\302\267')" Sources/*.swift Metal/*.swift Trial/*.swift; then
+    echo "Use spacing or descriptive labels instead of middle dots in UI text." >&2
+    exit 1
+fi
 app="$PWD/${1:-Leaf}.app"
 cache="${TMPDIR:-/private/tmp}/LeafBuild-$UID"
 mkdir -p "$cache" "$app/Contents/MacOS" "$app/Contents/Resources"

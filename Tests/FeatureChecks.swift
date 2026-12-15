@@ -262,7 +262,17 @@ extension App {
         note = active!
         e = note.editor
         require(tabs == [before],"back to one tab")
+        // Unsaved mark and autosave preference
+        e.write("z",over:NSRange(location:0,length:0))
+        require(unsaved(before) && dirtyShown.contains(before) && saveDelay?.isValid == true,"an edit marks the tab unsaved and schedules a save")
+        require(flush() && !unsaved(before) && !dirtyShown.contains(before),"saving clears the unsaved mark")
+        dict.set(true,forKey:"noAutosave")
+        e.write("",over:NSRange(location:0,length:1))
+        require(unsaved(before) && dirtyShown.contains(before) && saveDelay?.isValid != true,"autosave off leaves the edit unsaved")
+        dict.removeObject(forKey:"noAutosave")
+        require(flush() && dirtyShown.isEmpty,"manual save with autosave off")
         print("PASS untitled notes: create, name, save and discard")
+        print("PASS unsaved mark and autosave preference")
         load(String(repeating:"Sample line\n",count:250))
         e.setSelectedRange(NSRange(location:1300,length:4))
         e.scrollTo(750)

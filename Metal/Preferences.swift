@@ -72,6 +72,7 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
     private let horizontalTabs = NSSwitch()
 #endif
     private let recentTabs = NSSwitch()
+    private let autosave = NSSwitch(), saveOnBlur = NSSwitch(), saveDelay = NSTextField()
     private let typewriter = NSSwitch()
     private let ligatures = NSSwitch(), numbers = NSSwitch(), sync = NSSwitch(), display = NSSwitch(), anyCase = NSSwitch(), glide = NSSwitch()
     private var faces:FaceMenu?
@@ -160,12 +161,15 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
         add("Writing","Focus dimming","Percent to dim other paragraphs in focus mode, 0 to 90. 0 is off",dim)
         add("Writing","Blinking caret","Fade the caret in and out while idle",glide)
         add("Writing","Select next occurrence ignores case","⌘D also matches other capitalisation",anyCase)
+        add("Saving","Autosave","Save changes when typing pauses. Off keeps them until ⌘S, or until you switch notes or quit",autosave)
+        add("Saving","Autosave delay","Seconds after the last keystroke, from 0.5 to 60",saveDelay)
+        add("Saving","Save when Leaf loses focus","Save the note when you switch to another app or window",saveOnBlur)
         add("Rendering","Sync Metal to display","Disable to allow tearing",display)
         for row in rows {
             row.control.target = self
             row.control.action = #selector(settingChanged(_:))
         }
-        for f in [size,spacing,columns,dim] {
+        for f in [size,spacing,columns,dim,saveDelay] {
             f.alignment = .right
             f.delegate = self
             f.usesSingleLineMode = true
@@ -182,6 +186,19 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
             return
         }
 #endif
+        if sender === autosave {
+            app.dict.set(autosave.state != .on,forKey:"noAutosave")
+            if app.autosaveOn, app.active?.dirty == true { app.startSave() }
+            return
+        }
+        if sender === saveOnBlur { app.dict.set(saveOnBlur.state != .on,forKey:"noSaveOnBlur"); return }
+        if sender === saveDelay {
+            let text = saveDelay.stringValue.trimmingCharacters(in:.whitespaces).replacingOccurrences(of:",",with:".")
+            if let seconds = Double(text), seconds.isFinite { app.dict.set(min(60,max(0.5,seconds)),forKey:"autosaveDelay") }
+            else { NSSound.beep() }
+            updateValues()
+            return
+        }
         if sender === recentTabs {
             app.finishTabCycle()
             app.recentControlTab = recentTabs.state == .on
@@ -260,6 +277,9 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
             dim.stringValue = String(style.focusDim)
             theme.selectItem(at:style.theme)
             recentTabs.state = app.recentControlTab ? .on:.off
+            autosave.state = app.autosaveOn ? .on:.off
+            saveOnBlur.state = app.saveOnBlur ? .on:.off
+            saveDelay.stringValue = String(format:"%g",app.autosaveDelay)
             numbers.state = style.lineNumbers ? .on:.off
 #if DESIGN
             horizontalTabs.state = app.design.horizontalTabs ? .on:.off
