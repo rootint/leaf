@@ -61,6 +61,36 @@ extension App {
             require(writer.padY == writer.textContainerInset.height && writer.scrollY <= writer.maxY,"normal scrolling")
             print("PASS typewriter wrapping, document edges, resizing, scrolling and restoration")
         }
+        do {
+            // Capture every caret seen by scrolling and change callbacks. Checking
+            // only the final position misses a frame drawn after the closing mark.
+            let writer = Editor("",style)
+            var scrolls = [Int](), changes = [Int]()
+            writer.onScroll = { [weak writer] in scrolls.append(writer!.head) }
+            writer.onChange = { [weak writer] in changes.append(writer!.head) }
+            func typeKey(_ key:String) {
+                scrolls.removeAll()
+                changes.removeAll()
+                writer.handlingKey = true
+                defer { writer.handlingKey = false }
+                writer.insertText(key,replacementRange:NSRange(location:NSNotFound,length:0))
+            }
+            typeKey("(")
+            require(writer.string == "()" && scrolls == [1] && changes == [1],"caret always inside parentheses")
+            typeKey("x")
+            require(writer.string == "(x)" && writer.head == 2,"type inside parentheses")
+            typeKey(")")
+            require(writer.string == "(x)" && writer.head == 3 && changes.isEmpty,"skip existing closer")
+            writer.selectAll(nil)
+            typeKey("[")
+            require(writer.string == "[(x)]" && writer.buffer.text(writer.selectedRange()) == "(x)" &&
+                    scrolls == [4] && changes == [4],"wrap selection without intermediate caret")
+            writer.setCarets([Caret(anchor:0,head:0),Caret(anchor:5,head:5)],main:0)
+            typeKey("(")
+            require(writer.string == "([(x)]()" && writer.sortedCarets().map(\.head) == [1,7] &&
+                    scrolls == [1] && changes == [1],"single update for multiple cursors")
+            print("PASS paired delimiters, caret placement and closing overtype")
+        }
         load("09. number")
         e.insertNewline(nil)
         require(e.string == "09. number\n10. ","numbered continuation")

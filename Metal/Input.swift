@@ -31,9 +31,9 @@ extension Editor {
             editor.edit(range,undo)
         }
     }
-    func edit(_ range:NSRange,_ text:String,original:String? = nil) {
+    func edit(_ range:NSRange,_ text:String,original:String? = nil,select:NSRange? = nil) {
 #if !BLIND
-        if capture != nil { capture!.append(Captured(range:range,text:text,select:nil)); return }
+        if capture != nil { capture!.append(Captured(range:range,text:text,select:select)); return }
 #endif
         let removed = original ?? buffer.text(range)
         let inserted = NSRange(location:range.location,length:text.utf16.count)
@@ -45,10 +45,19 @@ extension Editor {
         buffer.replace(range,with:text)
         marked = NSRange(location:NSNotFound,length:0)
         composition = nil
-        move(to:buffer.clamp(NSMaxRange(inserted),forward:true))
+#if !BLIND
+        if batching { return } // multi installs all carets and notifies once.
+#endif
+        // Install the final selection before scrolling, drawing or notifying observers.
+        // Paired delimiters should never show the caret after the closing character.
+        if let select { setSelectedRange(select) }
+        else { move(to:buffer.clamp(NSMaxRange(inserted),forward:true)) }
         onChange?()
     }
     func insertText(_ value:Any,replacementRange:NSRange) {
+        insertText(value,replacementRange:replacementRange,select:nil)
+    }
+    func insertText(_ value:Any,replacementRange:NSRange,select:NSRange?) {
 #if !BLIND
         // Typed input goes to every cursor. An edit of an explicit range,
         // such as replace or a line command, belongs to that range alone.
@@ -63,7 +72,7 @@ extension Editor {
 #if !BLIND
         if handlingKey && saved == nil && r == selectedRange() && pairedKey(plain(value)) { return }
 #endif
-        edit(r,plain(value),original:saved?.position == r.location ? saved?.original:nil)
+        edit(r,plain(value),original:saved?.position == r.location ? saved?.original:nil,select:select)
     }
     func setMarkedText(_ value:Any,selectedRange:NSRange,replacementRange:NSRange) {
 #if !BLIND

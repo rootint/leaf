@@ -43,14 +43,7 @@ extension Editor {
         let wasHandling = handlingKey
         handlingKey = false
         defer { handlingKey = wasHandling }
-        if capture != nil {
-            let n = capture!.count
-            insertText(text,replacementRange:range)
-            if capture!.count > n { capture![n].select = select }
-            return
-        }
-        insertText(text,replacementRange:range)
-        if let select { setSelectedRange(select) }
+        insertText(text,replacementRange:range,select:select)
     }
     // Called only for single physical key input. Paste and composition take
     // the literal insertion path even if they happen to contain one bracket.

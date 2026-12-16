@@ -107,6 +107,7 @@ final class Editor: NSView, NSTextInputClient {
     }
     private var screen:CAMetalLayer { layer as! CAMetalLayer }
     private var drawing = false, again = false, scheduled = false
+    private var wheelPending = false
     private var tiles = [Tile]()
     private var thumb:NSRect = .zero
     // Empty space kept to the right of the text. Focus mode uses it so the
@@ -125,7 +126,10 @@ final class Editor: NSView, NSTextInputClient {
         surface.pixelFormat = .bgra8Unorm
         surface.framebufferOnly = true
         surface.isOpaque = true
-        surface.maximumDrawableCount = 2
+        // The compositor can still hold two surfaces after GPU completion.
+        // Leave a third available so nextDrawable needn't stall input. The
+        // drawing flag still limits this editor to one GPU job at a time.
+        surface.maximumDrawableCount = 3
         surface.presentsWithTransaction = false
         surface.displaySyncEnabled = !Style.defaults.bool(forKey:"unsyncedMetal")
         surface.colorspace = CGColorSpace(name:CGColorSpace.sRGB)
@@ -153,6 +157,7 @@ final class Editor: NSView, NSTextInputClient {
     override func setAccessibilitySelectedTextRange(_ range:NSRange) { setSelectedRange(range) }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        wheelPending = false
         NotificationCenter.default.removeObserver(self)
         if let window {
             for name in [NSWindow.didBecomeKeyNotification,NSWindow.didResignKeyNotification,NSWindow.didChangeOcclusionStateNotification,NSWindow.didEndLiveResizeNotification] {
@@ -222,6 +227,14 @@ final class Editor: NSView, NSTextInputClient {
         guard let window, !isHiddenOrHasHiddenAncestor, bounds.width > 1, bounds.height > 1, !window.isMiniaturized else { return }
         if drawing { again = true; return }
         if layoutX != textX { resized() }
+        if wheelPending {
+            wheelPending = false
+            scrollY = settled(scrollY)
+#if DESIGN
+            flashThumb()
+#endif
+            onScroll?()
+        }
         let gpu = Painter.shared, factor = window.backingScaleFactor
         let atlas = gpu.atlas
         atlas.prepare(factor)
@@ -379,6 +392,7 @@ final class Editor: NSView, NSTextInputClient {
         scrollY = CGFloat(buffer.visual.before(caret.line)+caret.sub)*lineH
     }
     func scrollRangeToVisible(_ r:NSRange) {
+        wheelPending = false
         let target = r == selectedRange() ? head:r.location
         if style.typewriter {
             followsCaret = !selectingWithMouse && target == head
@@ -412,6 +426,7 @@ final class Editor: NSView, NSTextInputClient {
         return target
     }
     func scrollTo(_ y:CGFloat) {
+        wheelPending = false
         followsCaret = false
 #if DESIGN
         let before = scrollY
@@ -424,7 +439,19 @@ final class Editor: NSView, NSTextInputClient {
         onScroll?()
     }
     override func scrollWheel(with e:NSEvent) {
-        scrollTo(scrollY-e.scrollingDeltaY*(e.hasPreciseScrollingDeltas ? 1:lineH*2))
+        scrollWheel(by:-e.scrollingDeltaY*(e.hasPreciseScrollingDeltas ? 1:lineH*2))
+    }
+    func scrollWheel(by delta:CGFloat) {
+        guard delta != 0 else { return }
+        // Submit immediately in either window mode. If the GPU is busy,
+        // drawFrame coalesces further deltas into the next frame and syncs
+        // the preview once, using the latest position.
+        let next = (scrollY+delta).clamped(0...maxY)
+        guard next != scrollY else { return }
+        followsCaret = false
+        scrollY = next
+        wheelPending = true
+        drawFrame()
     }
     func characterIndexForInsertion(at point:NSPoint) -> Int {
         let y = Int(floor((point.y+scrollY-padY)/lineH))
@@ -489,7 +516,11 @@ final class Editor: NSView, NSTextInputClient {
     // as a tab, the same as a drop anywhere else in the window.
     override func draggingEntered(_ sender:NSDraggingInfo) -> NSDragOperation {
         if picture(sender) != nil { return .link }
+#if BLIND
+        return []
+#else
         return App.notes(in:sender.draggingPasteboard).isEmpty ? []:.copy
+#endif
     }
     private func picture(_ sender:NSDraggingInfo) -> URL? {
         guard let file = (sender.draggingPasteboard.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL])?.first,
@@ -498,7 +529,11 @@ final class Editor: NSView, NSTextInputClient {
     }
     override func performDragOperation(_ sender:NSDraggingInfo) -> Bool {
         guard let file = picture(sender) else {
+#if BLIND
+            return false
+#else
             return (window?.delegate as? App)?.openDropped(App.notes(in:sender.draggingPasteboard)) ?? false
+#endif
         }
         let folder = note?.deletingLastPathComponent().path ?? ""
         let path = file.path.hasPrefix(folder + "/") ? String(file.path.dropFirst(folder.count + 1)) : file.path

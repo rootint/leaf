@@ -71,9 +71,9 @@ extension Editor {
             out.append((capture!.count > n ? capture![n]:nil,Caret(anchor:anchor,head:head)))
         }
         capture = nil
-        batching = false
         let main = before.firstIndex { $0.main } ?? 0
         guard let first = out.first(where:{ $0.edit != nil })?.edit else {
+            batching = false
             setCarets(out.map(\.caret),main:main)
             return
         }
@@ -100,8 +100,11 @@ extension Editor {
         }
         extras.removeAll()
         let span = NSRange(location:start,length:cursor-start)
-        if span.length > 0 || !result.isEmpty { write(result,over:span) }
+        let changed = span.length > 0 || !result.isEmpty
+        if changed { write(result,over:span) }
+        batching = false
         setCarets(carets,main:main)
+        if changed { onChange?() }
     }
     // ⌘D: select the word under the cursor, then add the next occurrence.
     // Letter case is ignored unless the setting is off.

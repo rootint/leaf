@@ -4,15 +4,23 @@ import AppKit
 // The Leaf Metal Design look: one tinted chrome colour for the window, the
 // note in a rounded card, and tabs in the sidebar or the header.
 
-// Draws the card's hairline over the content. The content views round their
-// own corners, because the chrome behind them is translucent.
+// Cover the four corners in the existing border layer. The window chrome
+// is solid, so neither scrolling surface needs a full-size rounded mask.
 final class CardFrame: NSView {
     var hairline = NSColor.white
+    var surround:NSColor?
     let radius:CGFloat = 10
     override var isFlipped:Bool { true }
     override func hitTest(_ point:NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect:NSRect) {
         let inner = NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:radius,yRadius:radius)
+        if let surround {
+            let outside = NSBezierPath(rect:bounds)
+            outside.append(inner)
+            outside.windingRule = .evenOdd
+            surround.setFill()
+            outside.fill()
+        }
         hairline.setStroke()
         inner.lineWidth = 1
         inner.stroke()
@@ -98,7 +106,8 @@ extension App {
     // Keep lines within the focus width outside focus mode too. On unless turned off.
     var limitWidth:Bool { !dict.bool(forKey:"wideLines") }
     var headerTabs:Bool { workspaceFree || design.horizontalTabs }
-    // Round the corners of a content view where it meets a corner of the card.
+#if EXPERIMENT
+    // Experimental uses a shadow behind the card, so keep its individual masks.
     func fit(_ view:NSView?,_ card:NSRect) {
         guard let view else { return }
         view.wantsLayer = true
@@ -119,6 +128,7 @@ extension App {
         layer.maskedCorners = corners
         layer.masksToBounds = !corners.isEmpty
     }
+#endif
     var tabRows:Int { tabCount+1 }
     private var hasPinDivider:Bool { !pinned.isEmpty && pinned.count < tabCount }
     private var tabListHeight:CGFloat { CGFloat(tabRows)*32+(hasPinDivider ? 11:0) }
@@ -182,6 +192,9 @@ extension App {
         d.card.layer?.cornerCurve = .continuous
         d.card.isHidden = focusVisible
         d.frame.hairline = style.fg.withAlphaComponent(style.dark ? 0.10:0.14)
+#if !EXPERIMENT
+        d.frame.surround = c
+#endif
         d.frame.isHidden = focusVisible
         d.frame.needsDisplay = true
         if d.title.stringValue != window.title { d.title.stringValue = window.title }
@@ -318,7 +331,9 @@ extension App {
             currentPage.layer?.cornerRadius = 0
             return
         }
+#if EXPERIMENT
         defer { fit(active?.scroll,card); fit(preview,card) }
+#endif
         let split = previewing && mode == .split
         let width = split ? (card.width*ratio).clamped(210...max(210,card.width-210)).rounded():card.width
         let x = split ? card.minX+width:card.minX
