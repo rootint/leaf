@@ -103,12 +103,15 @@ extension App {
     }
     @discardableResult func moveDraft(_ url:URL,to target:URL) -> URL? {
         do {
-            if active?.url == url && !flush() { return nil }
+            guard flush() else { return nil }
             disk.sync {}
             try copyAssets(url,to:target,text:draftText(url))
             // The save panel has already asked about replacing an existing file.
-            if fm.fileExists(atPath:target.path) { try fm.removeItem(at:target) }
-            try fm.moveItem(at:url,to:target)
+            // Swap the contents in one step, so a failure leaves that file as it was.
+            if fm.fileExists(atPath:target.path) {
+                try replaceFile(target,Data(contentsOf:url))
+                try? fm.removeItem(at:url)
+            } else { try fm.moveItem(at:url,to:target) }
             draftTargets.removeValue(forKey:url)
             retarget(url,target)
             return target.standardizedFileURL
@@ -116,7 +119,7 @@ extension App {
     }
     // Called before an untitled tab closes. False keeps the tab open.
     func resolveDraft(_ url:URL,closingWindow:Bool = false) -> Bool {
-        if draftText(url).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || isTesting { return true }
+        if draftText(url).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { return true }
         if showingPage || active?.url != url { openNote(url) }
         pendingChanges = true
         let alert = NSAlert()
@@ -126,7 +129,7 @@ extension App {
         alert.addButton(withTitle:"Cancel")
         alert.addButton(withTitle:"Delete").hasDestructiveAction = true
         alert.window.appearance = window.appearance
-        let choice = alert.runModal()
+        let choice = ask(alert)
         pendingChanges = false
         if choice == .alertThirdButtonReturn { return true }
         if choice == .alertFirstButtonReturn, let saved = saveDraft(url) {

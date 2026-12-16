@@ -9,6 +9,9 @@ extension App {
         guard isTesting,root.lastPathComponent.hasPrefix("LeafCheck-"),var note = active,
               note.url.deletingLastPathComponent().resolvingSymlinksInPath().path == root.resolvingSymlinksInPath().path else { print("FAIL unsafe test path"); exit(2) }
         var e = note.editor
+        // Questions are answered here: Delete or Discard unless a check says otherwise.
+        var answer = NSApplication.ModalResponse.alertThirdButtonReturn, asked = 0
+        ask = { _ in asked += 1; return answer }
         func require(_ value:Bool,_ what:String) {
             if !value { print("FAIL",what); exit(3) }
         }
@@ -262,6 +265,94 @@ extension App {
         note = active!
         e = note.editor
         require(tabs == [before],"back to one tab")
+        // Saving keeps the rest of the file
+        func attribute(_ url:URL) -> String? {
+            var bytes = [UInt8](repeating:0,count:64)
+            let n = getxattr(url.path,"user.leafcheck",&bytes,64,0,0)
+            return n < 0 ? nil:String(decoding:bytes.prefix(n),as:UTF8.self)
+        }
+        let tagged = root.appendingPathComponent("Tagged.md").standardizedFileURL, link = root.appendingPathComponent("Link.md").standardizedFileURL
+        try! "tagged".write(to:tagged,atomically:true,encoding:.utf8)
+        let born = Date(timeIntervalSince1970:1_000_000_000)
+        try! fm.setAttributes([.creationDate:born,.posixPermissions:0o600],ofItemAtPath:tagged.path)
+        require(setxattr(tagged.path,"user.leafcheck","kept",4,0,0) == 0,"set attribute")
+        try! fm.createSymbolicLink(at:link,withDestinationURL:tagged)
+        openNote(link)
+        active!.editor.write("through a link ",over:NSRange(location:0,length:0))
+        require(flush() && (try? String(contentsOf:tagged,encoding:.utf8)) == "through a link tagged","save through a symlink")
+        require((try? fm.destinationOfSymbolicLink(atPath:link.path)) != nil,"a symlink stays a symlink")
+        let kind = try! fm.attributesOfItem(atPath:tagged.path)
+        require(attribute(tagged) == "kept" && kind[.creationDate] as? Date == born && (kind[.posixPermissions] as? NSNumber)?.intValue == 0o600,"saving keeps attributes, creation date and permissions")
+        closeTab(link); try! fm.removeItem(at:link); try! fm.removeItem(at:tagged)
+        print("PASS saving keeps attributes, creation date, permissions and symlinks")
+        // Move to Trash on an untitled note
+        let bin = root.appendingPathComponent("Bin.md"), realDiscard = discard
+        discard = { try fm.moveItem(at:$0,to:bin) }
+        let doomed = newDraft()!
+        active!.editor.write("doomed",over:NSRange(location:0,length:0))
+        answer = .alertSecondButtonReturn; asked = 0
+        trashItem(doomed)
+        disk.sync {}
+        require(asked == 1 && tabs.contains(doomed) && fm.fileExists(atPath:doomed.path) && !fm.fileExists(atPath:bin.path),"Cancel keeps an untitled note")
+        answer = .alertThirdButtonReturn; asked = 0
+        trashItem(doomed)
+        disk.sync {}
+        require(asked == 1 && !tabs.contains(doomed) && (try? String(contentsOf:bin,encoding:.utf8)) == "doomed","Delete puts it in the Trash without an error")
+        try! fm.removeItem(at:bin)
+        discard = { _ in throw CocoaError(.fileWriteNoPermission) }
+        openNote(before); asked = 0
+        trashItem(before)
+        require(asked == 1 && tabs == [before] && active?.url == before,"a failed move to the Trash keeps the tab")
+        discard = realDiscard
+        // A draft saved over an open note leaves one tab
+        let taken = root.appendingPathComponent("Taken.md").standardizedFileURL
+        for showing in [false,true] {
+            try! "old".write(to:taken,atomically:true,encoding:.utf8)
+            openNote(taken); togglePin(taken)
+            let over = newDraft()!
+            active!.editor.write("new",over:NSRange(location:0,length:0))
+            if showing { openNote(taken) }
+            require(moveDraft(over,to:taken) == taken && tabs.filter { $0 == taken }.count == 1 && tabs.count == 2,"one tab for a replaced file")
+            require(active?.url == taken && active?.editor.string == "new" && notes[taken] === active && pinned == [taken],"the tab shows the new text")
+            require((try? String(contentsOf:taken,encoding:.utf8)) == "new" && !fm.fileExists(atPath:over.path),"the file holds the new text")
+            closeTab(taken); try! fm.removeItem(at:taken)
+        }
+        let kept2 = newDraft()!
+        active!.editor.write("still here",over:NSRange(location:0,length:0))
+        asked = 0
+        require(moveDraft(kept2,to:root.appendingPathComponent("No folder/x.md")) == nil && asked == 1 && tabs.contains(kept2) && fm.fileExists(atPath:kept2.path),"a failed save keeps the draft")
+        closeTab(kept2)
+        // Moving a note takes its pasted images along
+        let image = "assets/image-"+UUID().uuidString.lowercased()+".png"
+        let shelf = root.appendingPathComponent("Shelf",isDirectory:true), pictured = root.appendingPathComponent("Pictured.md").standardizedFileURL
+        for folder in ["assets","Shelf"] { try! fm.createDirectory(at:root.appendingPathComponent(folder),withIntermediateDirectories:true) }
+        try! Data([1,2,3]).write(to:root.appendingPathComponent(image))
+        try! "![Image](\(image))".write(to:pictured,atomically:true,encoding:.utf8)
+        openNote(pictured)
+        relocate(pictured,into:shelf)
+        let shelved = shelf.appendingPathComponent("Pictured.md").standardizedFileURL
+        require(active?.url == shelved && fm.contents(atPath:shelf.appendingPathComponent(image).path) == Data([1,2,3]),"moved note keeps its images")
+        closeTab(shelved)
+        for name in ["assets","Shelf"] { try! fm.removeItem(at:root.appendingPathComponent(name)) }
+        // The sidebar looks at the disk only when asked or after Leaf's own changes
+        book.refresh()
+        func listed(_ name:String) -> Bool { (0..<book.tree.numberOfRows).contains { (book.tree.item(atRow:$0) as? Entry)?.url.lastPathComponent == name } }
+        let late = root.appendingPathComponent("Late.md")
+        try! "late".write(to:late,atomically:true,encoding:.utf8)
+        refresh()
+        require(!listed("Late.md"),"a plain refresh does not list the folder")
+        book.stale = true
+        refresh()
+        require(listed("Late.md"),"a refresh after a change lists it")
+        try! fm.removeItem(at:late)
+        book.refresh()
+        require(!listed("Late.md"),"a removed file leaves the sidebar")
+        try? fm.removeItem(at:draftsFolder)
+        openNote(before)
+        note = active!
+        e = note.editor
+        require(tabs == [before] && pinned.isEmpty,"one tab again")
+        print("PASS trash and replace untitled notes, move with images, sidebar listing")
         // Unsaved mark and autosave preference
         e.write("z",over:NSRange(location:0,length:0))
         require(unsaved(before) && dirtyShown.contains(before) && saveDelay?.isValid == true,"an edit marks the tab unsaved and schedules a save")
@@ -598,6 +689,7 @@ extension App {
             require(currentPage === firstPage && pages.count == 1 && closedPages.isEmpty,"reopening reuses the page")
             closePage(firstPage)
             openNote(originalTabs.first!)
+            book.refresh()      // list what the checks above added
             let rowBefore = book.tree.view(atColumn:0,row:0,makeIfNecessary:true)
             book.refresh()
             require(book.tree.view(atColumn:0,row:0,makeIfNecessary:true) === rowBefore,"unchanged folder keeps its sidebar rows")
@@ -624,12 +716,87 @@ extension App {
             refresh()
             require(window.backgroundColor == colourBefore && window.appearance === lookBefore,"refresh leaves an unchanged window alone")
             openNote(originalTabs[0])
+            // A page prepared in the background must come up in front of the sheet.
+            closedPages.values.forEach { $0.removeFromSuperview() }
+            closedPages.removeAll()
+            prewarmSettings(force:true)
+            let warmed = closedPages[.settings]
+            require(warmed != nil && warmed!.isHidden && warmed!.superview === canvas,"Settings is prepared hidden")
+            canvas.addSubview(warmed!,positioned:.below,relativeTo:nil)
+            showPage(.settings)
+            canvas.layoutSubtreeIfNeeded()
+            require(currentPage === warmed && !warmed!.isHidden && canvas.subviews.last === warmed,"a prepared page is shown in front of everything")
+            require(warmed!.frame.width > 300 && warmed!.frame.height > 200 && toggles(warmed!).contains { $0.frame.width > 0 && !$0.isHiddenOrHasHiddenAncestor },"and it is laid out with visible rows")
+            closePage(warmed!)
+            openNote(originalTabs[0])
             print("PASS Settings page reuse, light switches and sidebar refresh")
+            // Dropped files open as tabs; folders and pictures do not.
+            let dropFolder = fm.temporaryDirectory.appendingPathComponent("LeafDrop-"+UUID().uuidString)
+            try! fm.createDirectory(at:dropFolder,withIntermediateDirectories:true)
+            let dropA = dropFolder.appendingPathComponent("Dropped one.md"), dropB = dropFolder.appendingPathComponent("Dropped two.txt")
+            let dropPicture = dropFolder.appendingPathComponent("Picture.png"), dropCode = dropFolder.appendingPathComponent("script.py")
+            for file in [dropA,dropB,dropPicture,dropCode] { try! "dropped".write(to:file,atomically:true,encoding:.utf8) }
+            require(App.opensAsNote(dropA) && App.opensAsNote(dropB) && App.opensAsNote(dropCode),"text files can be dropped")
+            require(!App.opensAsNote(dropPicture) && !App.opensAsNote(dropFolder) && !App.opensAsNote(dropFolder.appendingPathComponent("missing.md")),"pictures, folders and missing files are refused")
+            let dragBoard = NSPasteboard.withUniqueName()
+            dragBoard.clearContents()
+            dragBoard.writeObjects([dropA as NSURL,dropFolder as NSURL,dropPicture as NSURL,dropB as NSURL])
+            let found = App.notes(in:dragBoard).map { $0.standardizedFileURL.path }
+            require(found == [dropA,dropB].map { $0.standardizedFileURL.path },"only notes are taken from a drag")
+            dragBoard.releaseGlobally()
+            let tabsBeforeDrop = tabs
+            require(!openDropped([]) && tabs == tabsBeforeDrop,"an empty drop does nothing")
+            require(openDropped([dropA,dropB]),"dropped files are accepted")
+            let droppedNames = tabs.map(\.lastPathComponent)
+            require(droppedNames.contains("Dropped one.md") && droppedNames.contains("Dropped two.txt") && active?.url.lastPathComponent == "Dropped two.txt","dropped files open as tabs and the last one is shown")
+            require(responds(to:#selector(App.performDragOperation(_:))) && responds(to:#selector(App.draggingEntered(_:))),"the window delegate handles drags")
+            for name in ["Dropped one.md","Dropped two.txt"] { if let url = tabs.first(where:{ $0.lastPathComponent == name }) { closeTab(url,confirmed:true) } }
+            require(tabs.count == tabsBeforeDrop.count,"dropped tabs close again")
+            try? fm.removeItem(at:dropFolder)
+            openNote(originalTabs[0])
+            print("PASS dropped files open as tabs")
             print("PASS untitled notes survive a crash, a restart and quitting")
             print("PASS command discovery, wiki completion, independent windows, assets and first save")
-            try? fm.removeItem(at:root)
-            print("PASS feature checks")
-            exit(0)
+            // A conflict is reported once. Autosave keeps trying and recovers.
+            let clash = root.appendingPathComponent("Clash.md").standardizedFileURL
+            try! "base".write(to:clash,atomically:true,encoding:.utf8)
+            openNote(clash)
+            let mine = active!
+            func edit(_ text:String) { mine.editor.write(text,over:NSRange(location:0,length:0)) }
+            func dotIsOrange() -> Bool {
+                design.tabRows.first { $0.current }?.dot?.layer?.backgroundColor == NSColor.systemOrange.cgColor
+            }
+            try! "theirs".write(to:clash,atomically:true,encoding:.utf8)
+            edit("one ")
+            answer = .alertSecondButtonReturn; asked = 0
+            startSave()
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { [self] in
+                require(asked == 1 && mine.dirty && mine.failure != nil && dotIsOrange(),"a conflict is reported and marked")
+                require(saveDelay?.isValid == true,"another try is scheduled")
+                edit("two ")
+                startSave()
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { [self] in
+                    require(asked == 1 && mine.dirty && (try? String(contentsOf:clash,encoding:.utf8)) == "theirs","later tries stay quiet and never overwrite")
+                    try! "base".write(to:clash,atomically:true,encoding:.utf8)
+                    startSave()
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { [self] in
+                        require(asked == 1 && !mine.dirty && mine.failure == nil && !dotIsOrange(),"autosave recovers")
+                        require((try? String(contentsOf:clash,encoding:.utf8)) == "two one base","recovered text is on disk")
+                        // Save As in a conflict leaves no snapshot behind.
+                        try! "theirs".write(to:clash,atomically:true,encoding:.utf8)
+                        edit("three ")
+                        writeRecovery(wait:true)
+                        require(pendingRecoveries().contains { $0.note == clash },"snapshot during a conflict")
+                        let copy = root.appendingPathComponent("Clash copy.md").standardizedFileURL
+                        require(saveCopy(mine,to:copy) && active?.url == copy && active?.editor.string == "three two one base","Save As keeps the edits")
+                        require(!pendingRecoveries().contains { $0.note == clash } && (try? String(contentsOf:clash,encoding:.utf8)) == "theirs","and leaves the other version alone")
+                        print("PASS autosave after a conflict, Save As and its recovery snapshot")
+                        try? fm.removeItem(at:root)
+                        print("PASS feature checks")
+                        exit(0)
+                    }
+                }
+            }
         }
     }
 }

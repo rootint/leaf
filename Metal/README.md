@@ -10,7 +10,7 @@
 - Enable **Settings (⌘,) → Writing → Typewriter mode** to keep the current row vertically centered, including wrapped lines. You can scroll or select with the mouse. Typing or moving the caret with the keyboard resumes centering.
 - Use ⇧⌘F for a centered writing column and Escape to return. ⌃⌘F toggles native full screen.
 - ⇧⌘V shows reading view. ⌥⌘V splits the window. Preview is a separate AppKit text view and supports Markdown tables and local images.
-- Autosave waits for a 1.5-second typing pause, with a 10-second limit during continuous typing. **Settings (⌘,) → Saving** turns autosave off, changes the delay and controls saving when Leaf loses focus. Switching notes, closing and quitting always save. ⌘S saves immediately. A tab shows a dot in place of its close button while the note has unsaved changes, and an untitled note keeps the dot until it is saved to a file.
+- Autosave waits for a 1.5-second typing pause, with a 10-second limit during continuous typing. **Settings (⌘,) → Saving** turns autosave off, changes the delay and controls saving when Leaf loses focus. Switching notes, closing and quitting always save. ⌘S saves immediately. Saving keeps the file's Finder tags, creation date and permissions. If a save fails, Leaf asks once what to do, turns the tab's dot orange and keeps trying. Point at the tab to see why. A tab shows a dot in place of its close button while the note has unsaved changes, and an untitled note keeps the dot until it is saved to a file.
 - For a timing comparison, try View → Sync Metal to Display on and off. This setting changes the Metal layer's displaySyncEnabled flag. Sync begins enabled. Disabling sync can allow tearing, and macOS may still synchronize the composited window.
 ## Writing tools
 
@@ -26,7 +26,7 @@ Leaf saves your tab order, active note, selections, scroll positions, split widt
 
 By default, Control-Tab follows the visible tab order. Turn on **Settings (⌘,) → Navigation → Control-Tab in recent order** to switch back to the last tab you used. Hold Control and press Tab repeatedly to go further back, or add Shift to reverse direction. Release Control to choose the tab. ⇧⌘[ and ⇧⌘] still follow the visible order.
 
-Right-click in the editor for clipboard and Markdown commands. Right-click a tab or a sidebar item to rename, duplicate, move or trash it, reveal it in Finder or copy its path. The sidebar menu also creates notes and folders. Open tabs follow a renamed or moved file, including files inside a renamed folder. Leaf saves the active note before any of these operations.
+Right-click in the editor for clipboard and Markdown commands. Right-click a tab or a sidebar item to rename, duplicate, move or trash it, reveal it in Finder or copy its path. The sidebar menu also creates notes and folders. Open tabs follow a renamed or moved file, including files inside a renamed folder. Leaf saves the active note before any of these operations. **Move to** also copies the pasted images a note links to. Moving an untitled note to the Trash asks first.
 
 Drag a tab to reorder it. Middle-click a tab to close it. **Pin Tab** in the tab menu moves a tab to the start of the strip and replaces its close button with a pin. Click the pin to unpin. Close Other Tabs keeps pinned tabs.
 

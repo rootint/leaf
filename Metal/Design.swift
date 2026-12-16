@@ -500,6 +500,7 @@ extension App {
         } else {
             tabsView.frame = NSRect(x:0,y:0,width:max(1,tabsScroll.bounds.width),height:max(offset,tabsScroll.bounds.height))
         }
+        markFailure()
         if selected != .zero { tabsView.scrollToVisible(selected) }
     }
 }

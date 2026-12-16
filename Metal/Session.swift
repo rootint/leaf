@@ -130,20 +130,23 @@ extension App {
             pages.append(page)
         }
         currentPage = page
-        if page.superview !== canvas { canvas.addSubview(page) }
+        // A kept page may sit under views that were added after it, or under
+        // the sheet, which would cover it now that the page is clear.
+        if page.superview !== canvas || canvas.subviews.last !== page { canvas.addSubview(page,positioned:.above,relativeTo:nil) }
         page.isHidden = false
+        page.needsLayout = true
         page.updateValues()
         refresh()
         page.focusSearch()
     }
     // Build and lay out the Settings page while Leaf is in the background, so
     // that the first time it opens does not pay for it.
-    func prewarmSettings() {
-        guard ready, !isTesting, closedPages[.settings] == nil, !pages.contains(where:{ $0.tab == .settings }) else { return }
+    func prewarmSettings(force:Bool = false) {
+        guard ready, force || !isTesting, closedPages[.settings] == nil, !pages.contains(where:{ $0.tab == .settings }) else { return }
         let page = PreferencePage(self,.settings)
         page.isHidden = true
         page.frame = active?.scroll.frame ?? canvas.bounds
-        canvas.addSubview(page,positioned:.below,relativeTo:nil)
+        canvas.addSubview(page)
         page.layoutSubtreeIfNeeded()
         closedPages[.settings] = page
     }

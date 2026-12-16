@@ -75,7 +75,7 @@ extension App {
     }
     func showError(_ error:Error) {
         pendingChanges = true
-        NSAlert(error:error).runModal()
+        _ = ask(NSAlert(error:error))
         pendingChanges = false
     }
     // Saving preferences. Untitled notes always save to their private drafts folder.
@@ -110,6 +110,18 @@ extension App {
         if window.isDocumentEdited != on { window.isDocumentEdited = on }
 #endif
     }
+    // The unsaved dot turns orange, and the tab's tip says why, while saving fails.
+    func markFailure() {
+#if DESIGN
+        for row in design.tabRows {
+            guard let b = row.button, tabs.indices.contains(b.tag) else { continue }
+            let url = tabs[b.tag], problem = url == active?.url ? active?.failure:nil
+            row.dot?.layer?.backgroundColor = (problem == nil ? style.fg.withAlphaComponent(0.8):NSColor.systemOrange).cgColor
+            let tip = url.path+(problem.map { "\nNot saved. "+$0.localizedDescription } ?? "")
+            if b.toolTip != tip { b.toolTip = tip }
+        }
+#endif
+    }
     // Update only the marks that changed, without rebuilding the tabs.
     func syncDirtyMark() {
         let now = Set(tabs.filter(unsaved))
@@ -133,20 +145,26 @@ extension App {
 #if METAL_EDITOR && !BLIND
             clearRecovery(n.url)
 #endif
+            markFailure()
             return true
-        } catch { return resolve(n,error:error) }
+        } catch {
+            n.failure = error
+            return resolve(n,error:error)
+        }
     }
     func resolve(_ n:Note,error:Error) -> Bool {
         guard !pendingChanges else { return false }
         pendingChanges = true
         defer { pendingChanges = false }
+        n.warned = true
+        markFailure()
         let a = NSAlert()
         a.messageText = "Couldn’t save \(n.url.lastPathComponent)"
         a.informativeText = error.localizedDescription
         a.addButton(withTitle:"Save As…")
         a.addButton(withTitle:"Keep Editing")
         a.addButton(withTitle:"Discard My Changes").hasDestructiveAction = true
-        let r = a.runModal()
+        let r = ask(a)
         if r == .alertFirstButtonReturn { return saveCopy(n) }
         if r == .alertThirdButtonReturn {
 #if METAL_EDITOR && !BLIND
@@ -177,13 +195,22 @@ extension App {
         p.directoryURL = n.url.deletingLastPathComponent()
         p.nameFieldStringValue = n.url.deletingPathExtension().lastPathComponent + " copy.md"
         guard p.runModal() == .OK, let url = p.url else { return false }
+        return saveCopy(n,to:url)
+    }
+    func saveCopy(_ n:Note,to url:URL) -> Bool {
         do {
             disk.sync {}
 #if METAL_EDITOR && !BLIND
             try copyAssets(n.url,to:url,text:n.editor.string)
 #endif
-            try n.editor.string.write(to:url,atomically:true,encoding:.utf8)
+            try replaceFile(url,Data(n.editor.string.utf8))
             n.saved = n.revision
+#if METAL_EDITOR && !BLIND
+            // These edits are safe in the new file. A snapshot left behind would
+            // offer to put them back over the original at the next launch.
+            clearRecovery(n.url)
+#endif
+            book.stale = true
             notes.removeValue(forKey:n.url)
             openNote(url,reload:true)
             return true
@@ -208,7 +235,15 @@ extension App {
 #if METAL_EDITOR && !BLIND
             if !n.dirty { self.clearRecovery(n.url) }
 #endif
-            if let error = n.failure { _ = self.resolve(n,error:error) }
+            self.markFailure()
+            if let error = n.failure {
+                if !n.warned { _ = self.resolve(n,error:error) }
+                // Keep trying quietly. The save only goes through once the disk
+                // is writable again or the conflict is gone.
+                if self.active === n, n.dirty, self.saveDelay?.isValid != true, self.autosaveOn || self.mustAutosave(n) {
+                    self.saveDelay = Timer.scheduledTimer(withTimeInterval:15,repeats:false) { [weak self] _ in self?.startSave() }
+                }
+            }
             else if n.dirty && self.saveDelay?.isValid != true { self.startSave() }
         }
     }

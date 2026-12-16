@@ -12,7 +12,19 @@ extension App {
             return nil
         }
         for url in tabs {
-            guard let target = moved(url) else { continue }
+            guard let target = moved(url), target != url else { continue }
+            if tabs.contains(target) {
+                // The file that was there has been replaced. Keep one tab for it:
+                // the one on screen, so unsaved edits stay and report a conflict.
+                if active?.url == target {
+                    forgetTab(url)
+                    if let n = active, !n.dirty, n.changedOnDisk() { openNote(target,reload:true) }
+                    continue
+                }
+                let wasPinned = pinned.contains(target)
+                forgetTab(target)
+                if wasPinned { pinned.insert(url) }
+            }
             if let i = tabs.firstIndex(of:url) { tabs[i] = target }
             if let i = recency.firstIndex(of:url) { recency[i] = target }
             if let i = tabHistory.firstIndex(of:.note(url)) { tabHistory[i] = .note(target) }
@@ -35,8 +47,22 @@ extension App {
             book.root = Entry(root)
             if !isTesting && !secondary { dict.set(root.path,forKey:"folder") }
         }
+        orderPinned()
+        book.stale = true
         refresh()
         saveSession()
+    }
+    // Drop everything kept for a tab whose file was replaced by another one.
+    private func forgetTab(_ url:URL) {
+        tabs.removeAll { $0 == url }
+        recency.removeAll { $0 == url }
+        tabHistory.removeAll { $0 == .note(url) }
+        notes.removeValue(forKey:url)
+        positions.removeValue(forKey:url)
+        pinned.remove(url)
+        watches.removeValue(forKey:url)
+        missing.remove(url)
+        clearRecovery(url)
     }
     private func prompt(_ title:String,_ info:String,_ value:String,_ button:String,stem:Bool = false) -> String? {
         let alert = NSAlert()
@@ -105,12 +131,19 @@ extension App {
         panel.prompt = "Move"
         panel.message = "Choose a folder for “\(url.lastPathComponent)”"
         guard panel.runModal() == .OK, let folder = panel.url else { return }
+        relocate(url,into:folder)
+    }
+    func relocate(_ url:URL,into folder:URL) {
         let target = folder.appendingPathComponent(url.lastPathComponent)
         guard target.standardizedFileURL.path != url.standardizedFileURL.path else { return }
         do {
             if folder.standardizedFileURL.path == url.standardizedFileURL.path || folder.standardizedFileURL.path.hasPrefix(url.standardizedFileURL.path+"/") {
                 throw CocoaError(.fileWriteInvalidFileName)
             }
+            if fm.fileExists(atPath:target.path) { throw CocoaError(.fileWriteFileExists) }
+            // Pasted images are linked by a path next to the note. Copy them, as
+            // other notes in the old folder may use the same ones.
+            if !isFolder(url), let text = try? String(contentsOf:url,encoding:.utf8) { try copyAssets(url,to:target,text:text) }
             try fm.moveItem(at:url,to:target)
             retarget(url,target)
         } catch { showError(error) }
@@ -138,16 +171,25 @@ extension App {
         guard prepare(url) else { return }
         let path = url.standardizedFileURL.path
         guard path != book.root.url.standardizedFileURL.path else { NSSound.beep(); return }
+        let open = tabs.filter { $0.path == path || $0.path.hasPrefix(path+"/") }
+        // An untitled note asks first. Cancel keeps it, and Save moves it
+        // somewhere else, so either way there is nothing to put in the Trash.
+        for tab in open where isDraft(tab) {
+            guard resolveDraft(tab) else { return }
+        }
+        for tab in open { watches.removeValue(forKey:tab) }
         do {
-            // Close the tabs first, so nothing tries to save into the Trash.
-            for tab in tabs where tab.path == path || tab.path.hasPrefix(path+"/") {
-                watches.removeValue(forKey:tab)
+            try discard(url)
+            // Every open note was saved above, so closing them writes nothing.
+            for tab in open {
                 clearRecovery(tab)
-                closeTab(tab)
+                closeTab(tab,confirmed:true)
             }
-            try fm.trashItem(at:url,resultingItemURL:nil)
             book.refresh()
-        } catch { showError(error) }
+        } catch {
+            refresh()       // the notes stay open, so watch their files again
+            showError(error)
+        }
     }
 }
 #endif

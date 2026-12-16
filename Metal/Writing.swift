@@ -269,6 +269,7 @@ extension Editor {
         do {
             try fm.createDirectory(at:folder,withIntermediateDirectories:true)
             try bytes.write(to:folder.appendingPathComponent(name),options:.withoutOverwriting)
+            (window?.delegate as? App)?.book.stale = true     // the assets folder may be new
             write("![Image](assets/\(name))",over:selectedRange())
         } catch { window?.presentError(error) }
         return true

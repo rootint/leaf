@@ -485,14 +485,21 @@ final class Editor: NSView, NSTextInputClient {
 #else
     override func mouseUp(with event:NSEvent) { dragHandle = nil }
 #endif
-    override func draggingEntered(_ sender:NSDraggingInfo) -> NSDragOperation { picture(sender) == nil ? []:.link }
+    // A picture becomes an image link in the text. Any note dropped here opens
+    // as a tab, the same as a drop anywhere else in the window.
+    override func draggingEntered(_ sender:NSDraggingInfo) -> NSDragOperation {
+        if picture(sender) != nil { return .link }
+        return App.notes(in:sender.draggingPasteboard).isEmpty ? []:.copy
+    }
     private func picture(_ sender:NSDraggingInfo) -> URL? {
         guard let file = (sender.draggingPasteboard.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL])?.first,
               ["png","jpg","jpeg","webp","gif","heic","tif","tiff","bmp"].contains(file.pathExtension.lowercased()) else { return nil }
         return file
     }
     override func performDragOperation(_ sender:NSDraggingInfo) -> Bool {
-        guard let file = picture(sender) else { return false }
+        guard let file = picture(sender) else {
+            return (window?.delegate as? App)?.openDropped(App.notes(in:sender.draggingPasteboard)) ?? false
+        }
         let folder = note?.deletingLastPathComponent().path ?? ""
         let path = file.path.hasPrefix(folder + "/") ? String(file.path.dropFirst(folder.count + 1)) : file.path
         let label = file.deletingPathExtension().lastPathComponent.replacingOccurrences(of:"]",with:"\\]")

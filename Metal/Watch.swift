@@ -65,7 +65,8 @@ extension App {
         if !workspaceFree && folderWatch?.url != book.root.url {
             folderWatch = FolderWatch(book.root.url) { [weak self] in
                 // Other apps created, renamed or removed files. Skip while a menu or sheet is up.
-                guard let self, self.window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+                guard let self else { return }
+                guard self.window.attachedSheet == nil, NSApp.modalWindow == nil else { self.book.stale = true; return }
                 self.book.refresh()
             }
         }
@@ -118,6 +119,7 @@ extension App {
             pendingChanges = false
             if keep {
                 n.recreate = true
+                book.stale = true
                 n.failure = nil
                 n.revision += 1
                 if n === active { markEdited(true); startSave() }
@@ -204,6 +206,7 @@ extension App {
                 try fm.createDirectory(at:note.deletingLastPathComponent(),withIntermediateDirectories:true)
                 try text.write(to:note,atomically:true,encoding:.utf8)
             } catch { showError(error); return false }
+            book.stale = true
             openNote(note)
             return active?.url == note
         }

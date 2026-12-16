@@ -49,6 +49,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     var missing = Set<URL>()
     var recoveryTimer:Timer?
     var recoveryDue:Date?
+    var discard:(URL) throws->Void = { try fm.trashItem(at:$0,resultingItemURL:nil) }
     lazy var recoveryFolder:URL = App.defaultRecoveryFolder()
     lazy var draftsFolder:URL = App.defaultRecoveryFolder().deletingLastPathComponent().appendingPathComponent("Drafts",isDirectory:true)
     var draftTargets = [URL:URL]()
@@ -117,6 +118,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     var chord = false
     let dict = Style.defaults
     var pendingChanges = false
+    // Shows a question and returns the answer. The checks answer it themselves.
+    var ask:(NSAlert)->NSApplication.ModalResponse = { $0.runModal() }
     func applicationDidFinishLaunching(_ notification:Notification) { startWindow() }
     func startWindow() {
         dict.register(defaults:["size":16,"spacing":5,"columns":76])
@@ -155,6 +158,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.delegate = self
+#if METAL_EDITOR && !BLIND
+        window.registerForDraggedTypes([.fileURL])
+#endif
         window.minSize = NSSize(width:680,height:400)
         window.contentView = canvas
         window.center()
@@ -401,7 +407,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         folderTitle.textColor = style.dim
         actions.forEach { $0.contentTintColor = style.dim }
         book.style = style
-        book.refresh()
+        book.refresh(scan:false)
         modes.selectedSegment = mode.rawValue
 #if METAL_EDITOR && !BLIND
         syncWatches()

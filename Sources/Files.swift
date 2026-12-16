@@ -8,11 +8,29 @@ struct ChangedFile: LocalizedError {
     var errorDescription:String? { "This file changed on disk. Save your edits as a separate file to keep both versions." }
 }
 
+// Replace a file's contents and keep the rest of it: Finder tags and other
+// attributes, the creation date, permissions, and a symlink that leads to it.
+// A plain atomic write puts a brand-new file in its place and loses them.
+func replaceFile(_ url:URL,_ data:Data) throws {
+    let file = url.resolvingSymlinksInPath()
+    if fm.fileExists(atPath:file.path),
+       let folder = try? fm.url(for:.itemReplacementDirectory,in:.userDomainMask,appropriateFor:file,create:true) {
+        defer { try? fm.removeItem(at:folder) }
+        let fresh = folder.appendingPathComponent(file.lastPathComponent)
+        if (try? data.write(to:fresh)) != nil, (try? fm.replaceItemAt(file,withItemAt:fresh)) != nil { return }
+    }
+    // A new file, or a volume that cannot swap files.
+    try data.write(to:file,options:.atomic)
+}
+
 final class Note {
     var url:URL
     var revision = 0, saved = 0
     var pending = false
-    var failure:Error?
+    // Why the last save failed. Cleared by the next one that works.
+    var failure:Error? { didSet { if failure == nil { warned = false } } }
+    // The failure was already shown, so autosave keeps trying without asking again.
+    var warned = false
     // Set when the file was deleted outside Leaf and the user chose to keep
     // the note. The next save creates the file again.
     var recreate = false
@@ -64,12 +82,12 @@ final class Note {
             return
         }
         guard try Data(contentsOf:url) == original else { throw ChangedFile() }
-        try data.write(to:url,options:.atomic)
+        try replaceFile(url,data)
         original = data
     }
     func changedOnDisk() -> Bool { (try? Data(contentsOf:url)) != original }
     func autosave(done:@escaping ()->Void) {
-        guard dirty, !pending, failure == nil else { return }
+        guard dirty, !pending else { return }
         let source = editor.string, version = revision
         pending = true
         disk.async { [self] in
@@ -78,7 +96,7 @@ final class Note {
                 pending = false
                 if saved < version {
                     switch result {
-                    case .success: saved = version
+                    case .success: saved = version; failure = nil
                     case .failure(let error): failure = error
                     }
                 }
@@ -101,7 +119,15 @@ final class Entry: NSObject {
     var kids:[Entry]?
     // A row that is still being named in the sidebar. Nothing is on disk yet.
     var draft = false
+    private(set) lazy var path = url.standardizedFileURL.path
     init(_ url:URL, folder:Bool = true) { self.url = url; self.folder = folder }
+    // Whether this folder, or a loaded folder inside it, lists other files now.
+    func changedOnDisk() -> Bool {
+        guard let kids else { return false }
+        let now = Entry(url).children()
+        return now.count != kids.count || zip(now,kids).contains { $0.url != $1.url || $0.folder != $1.folder }
+            || kids.contains { $0.folder && $0.changedOnDisk() }
+    }
     func children() -> [Entry] {
         if let kids { return kids }
         let files = (try? fm.contentsOfDirectory(at:url,includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isPackageKey],options:[.skipsHiddenFiles])) ?? []
@@ -131,7 +157,11 @@ final class Explorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     let tree = NSOutlineView()
     let scroll = NSScrollView()
     // Replacing the folder always rebuilds the rows.
-    var root:Entry { didSet { shownListing.removeAll() } }
+    var root:Entry { didSet { rebuild = true } }
+    private var rebuild = true
+    // Set after Leaf itself adds or moves files, which the folder watcher does
+    // not report. The next refresh then looks at the disk.
+    var stale = false
     var style = Style()
     var choose:((URL)->Void)?
     var rowColor:NSColor?
@@ -141,7 +171,7 @@ final class Explorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     private struct Look:Equatable {
         let style:Style, rowColor:NSColor?, rowInset:CGFloat, textDrop:CGFloat, hideExtensions:Bool
     }
-    private var shownListing = [String](), shownLook:Look?
+    private var shownLook:Look?
     var failed:((Error)->Void)?
     var finished:(()->Void)?
     // Add an editable row for a new folder. Return creates it, Escape or an
@@ -174,7 +204,7 @@ final class Explorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         pendingHost = nil
         host.kids?.removeAll { $0 === row }
         // The row being named is on screen, so the rows must be rebuilt.
-        shownListing.removeAll()
+        rebuild = true
         let clean = (name ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
         var created:URL?
         if !clean.isEmpty {
@@ -227,23 +257,19 @@ final class Explorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = tree
     }
-    func refresh() {
+    // Listing the folder takes longer the more files it has, so changing tabs
+    // passes false: the watcher reports changes made elsewhere.
+    func refresh(scan:Bool = true) {
         // A reload would discard the row that is being named.
-        guard pending == nil else { return }
-        let expanded = (0..<tree.numberOfRows).compactMap { tree.item(atRow:$0) as? Entry }.filter { tree.isItemExpanded($0) }.map(\.url)
-        // Rebuilding every row is the slow part, and this runs on each tab
-        // change. Skip it when the visible folders list the same files and
-        // the rows would look the same.
-        let fresh = Entry(root.url)
-        var listing = [fresh.url.path]
-        for folder in [fresh]+expanded.map({ Entry($0) }) {
-            listing.append(">"+folder.url.path)
-            listing += folder.children().map { $0.url.lastPathComponent+($0.folder ? "/":"") }
-        }
+        guard pending == nil else { stale = stale || scan; return }
         let look = Look(style:style,rowColor:rowColor,rowInset:rowInset,textDrop:textDrop,hideExtensions:hideExtensions)
-        if listing == shownListing && look == shownLook && tree.numberOfRows > 0 { reveal(current); return }
-        root = fresh
-        shownListing = listing
+        let changed = rebuild || ((scan || stale) && root.changedOnDisk())
+        stale = false
+        // Rebuilding every row is slow too. Skip it when nothing would look different.
+        if !changed && look == shownLook { reveal(current); return }
+        let expanded = (0..<tree.numberOfRows).compactMap { tree.item(atRow:$0) as? Entry }.filter { tree.isItemExpanded($0) }.map(\.url)
+        if changed { root = Entry(root.url) }
+        rebuild = false
         shownLook = look
         tree.reloadData()
         var i = 0
@@ -260,12 +286,12 @@ final class Explorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         var i = 0
         while i < tree.numberOfRows {
             if let e = tree.item(atRow:i) as? Entry {
-                if e.url.standardizedFileURL.path == url.path {
+                if e.path == url.path {
                     tree.selectRowIndexes([i],byExtendingSelection:false)
                     tree.scrollRowToVisible(i)
                     break
                 }
-                if e.folder && url.path.hasPrefix(e.url.standardizedFileURL.path + "/") { tree.expandItem(e) }
+                if e.folder && url.path.hasPrefix(e.path + "/") { tree.expandItem(e) }
             }
             i += 1
         }
