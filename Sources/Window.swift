@@ -144,8 +144,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
 #endif
         }
 #endif
+        if !workspaceFree, !isTesting, let saved = dict.string(forKey:"folder"), fm.fileExists(atPath:saved) {
+            folder = URL(fileURLWithPath:saved,isDirectory:true)
+        }
+#if METAL_EDITOR && !BLIND
+        // A standalone copy has no sample workspace beside the app. Use the
+        // existing folderless mode so drafts never depend on the install path.
+        if !workspaceFree && !fm.fileExists(atPath:folder.path) { workspaceFree = true }
+#endif
         if workspaceFree { folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true) }
-        else if let saved = dict.string(forKey:"folder"), !isTesting, fm.fileExists(atPath:saved) { folder = URL(fileURLWithPath:saved,isDirectory:true) }
         book = Explorer(folder)
         book.choose = { [weak self] url in self?.openNote(url) }
         if !secondary { menus() }
@@ -180,7 +187,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
 #endif
         ready = true
 #if METAL_EDITOR && !BLIND
-        if workspaceFree { newDraft() }
+        if workspaceFree && initial == nil && tabs.isEmpty && restoredPages.isEmpty { newDraft() }
         if !secondary { FontList.warm() }
 #endif
         if let initial { openNote(initial) }
@@ -426,10 +433,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
 #if !DESIGN
         sideRule.isHidden = !showSide
         rule.isHidden = focusVisible
+        setWindowButtonsHidden(focusVisible)
 #endif
-        for kind in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton] {
-            window.standardWindowButton(kind)?.isHidden = focusVisible
-        }
         active?.scroll.isHidden = showingPage || (previewing && mode == .read)
         divider.isHidden = showingPage || !previewing || mode != .split
         if previewing && preview == nil {
@@ -468,6 +473,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         arrange()
         drawTabs()
         if !showingPage && previewing { requestPreview(now:true) }
+    }
+    func setWindowButtonsHidden(_ hidden:Bool) {
+        for kind in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton] {
+            if let button = window.standardWindowButton(kind), button.isHidden != hidden {
+                button.isHidden = hidden
+            }
+        }
     }
     func arrange() {
 #if DESIGN

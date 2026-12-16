@@ -90,7 +90,7 @@ final class DesignParts {
         symbols[name] = image
         return image
     }
-    var buttonStep:CGFloat = 0
+    var changingFullScreen = false
     var selectedTab = NSRect.zero
     let overflow = NSButton(image:NSImage(systemSymbolName:"chevron.down",accessibilityDescription:"Show all tabs")!,target:nil,action:nil)
     let card = Panel(), frame = CardFrame(), title = NSTextField(labelWithString:"")
@@ -135,7 +135,6 @@ extension App {
 
     func buildDesign() {
         let d = design
-        keepWindowButtons()
         canvas.addSubview(d.card,positioned:.below,relativeTo:nil)
         canvas.addSubview(d.frame)
         d.frame.wantsLayer = true
@@ -211,41 +210,37 @@ extension App {
         refreshExperiment()
 #endif
     }
-    // Window buttons: inset from the corner and centred in the header, with the
-    // system's own spacing between them. Returns the right edge of the last one.
-    @discardableResult func placeWindowButtons() -> CGFloat {
-        guard let close = window.standardWindowButton(.closeButton), let mini = window.standardWindowButton(.miniaturizeButton),
-              let zoom = window.standardWindowButton(.zoomButton), let bar = close.superview else { return 78 }
-        if design.buttonStep == 0 { design.buttonStep = mini.frame.minX-close.frame.minX }
-        // In full screen the buttons belong to the system's own title bar, which
-        // lays them out itself. Moving them there makes it lay out again on
-        // every event, so leave them alone.
-        if window.styleMask.contains(.fullScreen) { return 18+2*design.buttonStep+zoom.frame.width }
+    // AppKit moves the controls into a separate, auto-revealing title bar.
+    // Hand them back before the animation, even if Focus hid them earlier.
+    func windowWillEnterFullScreen(_ notification:Notification) {
+        design.changingFullScreen = true
+        setWindowButtonsHidden(false)
+    }
+    func windowWillExitFullScreen(_ notification:Notification) {
+        design.changingFullScreen = true
+    }
+    private func finishFullScreenChange() {
+        design.changingFullScreen = false
+        arrangeDesign()
+    }
+    func windowDidEnterFullScreen(_ notification:Notification) { finishFullScreenChange() }
+    func windowDidExitFullScreen(_ notification:Notification) { finishFullScreenChange() }
+    func windowDidFailToEnterFullScreen(_ window:NSWindow) { finishFullScreenChange() }
+    func windowDidFailToExitFullScreen(_ window:NSWindow) { finishFullScreenChange() }
+
+    // Only the windowed header shares its row with the traffic lights.
+    private func layoutWindowButtons() -> CGFloat {
+        guard !design.changingFullScreen, !window.styleMask.contains(.fullScreen) else { return 0 }
+        setWindowButtonsHidden(focusVisible)
+        guard !focusVisible, let close = window.standardWindowButton(.closeButton),
+              let mini = window.standardWindowButton(.miniaturizeButton),
+              let zoom = window.standardWindowButton(.zoomButton), let bar = close.superview else { return 0 }
+        let step = mini.frame.minX-close.frame.minX
         for (i,b) in [close,mini,zoom].enumerated() {
-            let origin = NSPoint(x:18+CGFloat(i)*design.buttonStep,y:max(0,bar.bounds.height-22-b.frame.height/2))
+            let origin = NSPoint(x:18+CGFloat(i)*step,y:max(0,bar.bounds.height-22-b.frame.height/2))
             if b.frame.origin != origin { b.setFrameOrigin(origin) }
         }
         return zoom.frame.maxX
-    }
-    // AppKit lays the title bar out again when the window gains or loses
-    // focus, which puts the buttons back in the corner. Move them back.
-    func keepWindowButtons() {
-        let center = NotificationCenter.default
-        for kind in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton] {
-            guard let b = window.standardWindowButton(kind) else { continue }
-            b.postsFrameChangedNotifications = true
-            center.addObserver(forName:NSView.frameDidChangeNotification,object:b,queue:nil) { [weak self] _ in self?.placeWindowButtons() }
-        }
-        // The system can also swap in a new button, which the observers above
-        // never see. This runs after every event the window handles and only
-        // compares three frames, so it catches that case as well.
-        center.addObserver(forName:NSWindow.didUpdateNotification,object:window,queue:nil) { [weak self] _ in self?.placeWindowButtons() }
-        for name in [NSWindow.didBecomeKeyNotification,NSWindow.didResignKeyNotification,NSWindow.didBecomeMainNotification,NSWindow.didResignMainNotification] {
-            center.addObserver(forName:name,object:window,queue:nil) { [weak self] _ in
-                self?.placeWindowButtons()
-                DispatchQueue.main.async { self?.placeWindowButtons() }
-            }
-        }
     }
     func arrangeDesign() {
         let w = canvas.bounds.width, h = canvas.bounds.height
@@ -255,7 +250,7 @@ extension App {
         let left:CGFloat = showSide ? min(250,max(196,w*0.22)).rounded():0
 
         let header:CGFloat = focusVisible ? 0:44, centre:CGFloat = 22, cy = centre-14
-        let lights = placeWindowButtons()
+        let lights = layoutWindowButtons()
         let cardX = showSide ? left:margin
         let card = NSRect(x:cardX,y:header,width:max(1,w-cardX-margin),height:max(1,h-header-margin))
         // The sidebar toggle stays beside the window buttons.

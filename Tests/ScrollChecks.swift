@@ -21,7 +21,7 @@ extension App {
         e.move(to:0)
         style.sync = true
         setMode(.split)
-        DispatchQueue.main.asyncAfter(deadline:.now()+12) { finish("full screen transition or scroll timeout") }
+        DispatchQueue.main.asyncAfter(deadline:.now()+20) { finish("full screen transition or scroll timeout") }
         Task { @MainActor [self] in
             @MainActor func waitForGPU() async {
                 let gpu = Painter.shared
@@ -38,6 +38,42 @@ extension App {
             e.scrollWheel(by:3)
             guard e.scrollY == 3,syncs == 1 else { finish("windowed scroll") }
             print("PASS windowed scroll")
+            @MainActor func checkButtons(hidden:Bool) {
+                for kind in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton] {
+                    guard window.standardWindowButton(kind)?.isHidden == hidden else { finish("traffic light visibility") }
+                }
+            }
+            @MainActor func checkHeader(fullScreen:Bool) {
+                checkButtons(hidden:false)
+                guard !showSide,actions[2].superview === top,let close = window.standardWindowButton(.closeButton),
+                      let zoom = window.standardWindowButton(.zoomButton) else { finish("header controls") }
+                let x = actions[2].frame.minX
+                if fullScreen {
+                    guard x == 10 else { finish("full screen left gap") }
+                } else {
+                    guard close.frame.minX == 18,x == zoom.frame.maxX+10 else {
+                        finish("windowed padding: close \(close.frame), zoom \(zoom.frame), toggle \(x)")
+                    }
+                }
+                let label = headerTabs ? tabsScroll.frame:design.title.frame
+                guard label.minX == actions[2].frame.maxX+10 else { finish("header spacing") }
+            }
+            hiddenSide = true
+            refresh()
+            draftsFolder = root.appendingPathComponent("Drafts",isDirectory:true)
+            newWindow()
+            guard let other = App.controllers.last, other !== self else { finish("second window") }
+            try? await Task.sleep(for:.milliseconds(150))
+            checkHeader(fullScreen:false)
+            other.closeNote()
+            window.makeKeyAndOrderFront(nil)
+            try? await Task.sleep(for:.milliseconds(150))
+            checkHeader(fullScreen:false)
+            print("PASS windowed padding through window activation")
+            design.horizontalTabs = true
+            refresh()
+            try? await Task.sleep(for:.milliseconds(150))
+            checkHeader(fullScreen:false)
             let center = NotificationCenter.default
             let entered = center.notifications(named:NSWindow.didEnterFullScreenNotification,object:window).makeAsyncIterator()
             window.toggleFullScreen(nil)
@@ -51,6 +87,16 @@ extension App {
             guard window.occlusionState.contains(.visible) else { finish("test window occluded") }
             guard window.styleMask.contains(.fullScreen),e.layer?.cornerRadius == 0,
                   let preview,preview.layer?.cornerRadius == 0,design.frame.surround != nil else { finish("full screen layout") }
+            checkHeader(fullScreen:true)
+            design.horizontalTabs = false
+            refresh()
+            checkHeader(fullScreen:true)
+            toggleFocus()
+            guard focusVisible,top.isHidden else { finish("full screen focus") }
+            checkButtons(hidden:false)
+            toggleFocus()
+            checkHeader(fullScreen:true)
+            print("PASS full screen title, tabs and Focus buttons")
             guard (e.layer as? CAMetalLayer)?.maximumDrawableCount == 3 else { finish("drawable pool") }
             await waitForGPU()
             let frame = e.frames
@@ -87,6 +133,22 @@ extension App {
             let before = syncs
             e.scrollWheel(by:3)
             guard syncs == before+1 else { finish("windowed scroll after full screen") }
+            try? await Task.sleep(for:.milliseconds(150))
+            checkHeader(fullScreen:false)
+            toggleFocus()
+            checkButtons(hidden:true)
+            let focusedEntry = center.notifications(named:NSWindow.didEnterFullScreenNotification,object:window).makeAsyncIterator()
+            window.toggleFullScreen(nil)
+            _ = await focusedEntry.next()
+            checkButtons(hidden:false)
+            let focusedExit = center.notifications(named:NSWindow.didExitFullScreenNotification,object:window).makeAsyncIterator()
+            window.toggleFullScreen(nil)
+            _ = await focusedExit.next()
+            checkButtons(hidden:true)
+            toggleFocus()
+            try? await Task.sleep(for:.milliseconds(150))
+            checkHeader(fullScreen:false)
+            print("PASS entering and leaving full screen while focused")
             finish()
         }
     }
