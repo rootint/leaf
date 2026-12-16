@@ -24,7 +24,6 @@ private final class OptionRow:Panel {
         detail.font = .systemFont(ofSize:12)
         for label in [title,detail] {
             label.lineBreakMode = .byTruncatingTail
-            label.toolTip = label.stringValue
             addSubview(label)
         }
         control.setAccessibilityLabel(name)
@@ -42,7 +41,7 @@ private final class OptionRow:Panel {
             reset?.frame = NSRect(x:w-30,y:10,width:28,height:24)
             detail.isHidden = true
         } else {
-            let size = control is NSPopUpButton ? min(244,w*0.42):control is NSSwitch ? 40.0:82.0
+            let size = control is NSPopUpButton ? min(244,w*0.42):control is Toggle ? 40.0:82.0
             let textWidth = max(60,w-size-18)
             title.frame = NSRect(x:0,y:13,width:textWidth,height:19)
             detail.frame = NSRect(x:0,y:34,width:textWidth,height:18)
@@ -69,15 +68,15 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
     private let family = NSPopUpButton(), weight = NSPopUpButton(), theme = NSPopUpButton()
     private let size = NSTextField(), spacing = NSTextField(), columns = NSTextField(), dim = NSTextField()
 #if DESIGN
-    private let horizontalTabs = NSSwitch()
+    private let horizontalTabs = Toggle()
 #endif
-    private let recentTabs = NSSwitch()
-    private let autosave = NSSwitch(), saveOnBlur = NSSwitch(), saveDelay = NSTextField()
-    private let typewriter = NSSwitch()
+    private let recentTabs = Toggle()
+    private let autosave = Toggle(), saveOnBlur = Toggle(), saveDelay = NSTextField()
+    private let typewriter = Toggle()
 #if DESIGN
-    private let limitWidth = NSSwitch()
+    private let limitWidth = Toggle()
 #endif
-    private let ligatures = NSSwitch(), numbers = NSSwitch(), sync = NSSwitch(), display = NSSwitch(), anyCase = NSSwitch(), glide = NSSwitch()
+    private let ligatures = Toggle(), numbers = Toggle(), sync = Toggle(), display = Toggle(), anyCase = Toggle(), glide = Toggle()
     private var faces:FaceMenu?
     private var style:Style { app.style }
 
@@ -130,7 +129,9 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
     func leave() {
         cancelRecording()
         window?.makeFirstResponder(nil)
-        removeFromSuperview()
+        // Hidden, not removed: a removed page loses what it has drawn and
+        // has to draw every row again the next time it is shown.
+        isHidden = true
     }
     private func add(_ section:String,_ name:String,_ info:String,_ control:NSControl) {
         if headers[section] == nil {
@@ -144,7 +145,7 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
         list.addSubview(row)
     }
     private func buildSettings() {
-        family.addItems(withTitles:NSFontManager.shared.availableFontFamilies.sorted())
+        family.addItems(withTitles:FontList.names)
         faces = FaceMenu(weight,current:style.font)
         theme.addItems(withTitles:Style.themes)
         add("Appearance","Color theme","Editor, sidebar and Markdown colors",theme)
@@ -271,8 +272,24 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
             row.reset = icon("arrow.counterclockwise","Reset",#selector(resetBinding(_:)))
         }
     }
+    // A closed page is kept and shown again, so start it from a clean state.
+    func reopen() {
+        search.stringValue = ""
+        scroll.contentView.scroll(to:.zero)
+        needsLayout = true
+    }
     func updateValues() {
+#if DESIGN
+        // The sheet behind the page already has the editor's colour and rounded
+        // corners, so the page itself is clear and needs no corner mask.
+        fill(.clear)
+#else
         fill(style.bg)
+#endif
+        for row in rows {
+            (row.control as? Toggle)?.setColors(on:style.accent,off:style.fg.withAlphaComponent(0.16),
+                knobOn:style.bg,knobOff:style.fg.withAlphaComponent(0.8))
+        }
         title.textColor = style.fg
         noResults.textColor = style.dim
         other.contentTintColor = style.accent

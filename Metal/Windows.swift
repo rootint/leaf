@@ -43,6 +43,8 @@ extension App {
         folderWatch = nil
         for timer in [saveDelay,periodic,previewDelay,recoveryTimer] { timer?.invalidate() }
         App.controllers.removeAll { $0 === self }
+        closedPages.values.forEach { $0.removeFromSuperview() }
+        closedPages.removeAll()
         if App.menuOwner === self { App.controllers.last?.activateMenus() }
         // Keep the delegate alive until AppKit completes the close notification.
         DispatchQueue.main.async { [self] in releaseViews() }

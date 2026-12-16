@@ -37,6 +37,9 @@ final class HoverRow: Panel {
     var button:TabButton?
     var accessory:NSButton?
     var current = false, keepAccessory = false
+    var icon:NSImageView?, iconName = ""
+    // A row with no close button or unsaved mark, such as "New Note".
+    var plain = false
     var tint = NSColor.white
     // Shown in place of the close button while the note has unsaved changes.
     var dot:NSView?
@@ -54,9 +57,10 @@ final class HoverRow: Panel {
         layer?.cornerCurve = .continuous
         layer?.backgroundColor = tint.withAlphaComponent(current ? 0.11:hover ? 0.055:0).cgColor
         hovering = hover
-        accessory?.isHidden = !(hover || (keepAccessory && !unsaved))
-        dot?.isHidden = !unsaved || hover
+        accessory?.isHidden = plain || !(hover || (keepAccessory && !unsaved))
+        dot?.isHidden = plain || !unsaved || hover
     }
+    func repaint() { paint(hovering) }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let area { removeTrackingArea(area) }
@@ -70,6 +74,14 @@ final class HoverRow: Panel {
 final class DesignParts {
     var horizontalTabs = Style.defaults.bool(forKey:"horizontalTabs")
     var stripWidth:CGFloat = 0
+    var tabRows = [HoverRow](), dividers = [NSView]()
+    private static var symbols = [String:NSImage]()
+    static func symbol(_ name:String,_ label:String?) -> NSImage {
+        if let image = symbols[name] { return image }
+        let image = NSImage(systemSymbolName:name,accessibilityDescription:label) ?? NSImage()
+        symbols[name] = image
+        return image
+    }
     var buttonStep:CGFloat = 0
     var selectedTab = NSRect.zero
     let overflow = NSButton(image:NSImage(systemSymbolName:"chevron.down",accessibilityDescription:"Show all tabs")!,target:nil,action:nil)
@@ -154,9 +166,13 @@ extension App {
     func refreshDesign() {
         // Focus mode has no sheet, so the whole window takes the editor's colour.
         let d = design, c = focusVisible ? style.bg:chrome
-        window.backgroundColor = c
+        // The window colour used to be set twice on every refresh, once by the
+        // shared code and once here, and each change made every control in the
+        // window update. It is now set here only, and only when it changes.
+        if window.backgroundColor != c { window.backgroundColor = c }
         canvas.fill(c)
-        modes.selectedSegmentBezelColor = style.fg.withAlphaComponent(0.28)
+        let bezel = style.fg.withAlphaComponent(0.28)
+        if modes.selectedSegmentBezelColor != bezel { modes.selectedSegmentBezelColor = bezel }
         top.fill(.clear)
         sidebar.fill(.clear)
         rule.isHidden = true
@@ -168,7 +184,7 @@ extension App {
         d.frame.hairline = style.fg.withAlphaComponent(style.dark ? 0.10:0.14)
         d.frame.isHidden = focusVisible
         d.frame.needsDisplay = true
-        d.title.stringValue = window.title
+        if d.title.stringValue != window.title { d.title.stringValue = window.title }
         d.title.textColor = style.fg.withAlphaComponent(0.85)
         d.overflow.contentTintColor = style.dim
         d.searchIcon.contentTintColor = style.dim
@@ -188,6 +204,10 @@ extension App {
         guard let close = window.standardWindowButton(.closeButton), let mini = window.standardWindowButton(.miniaturizeButton),
               let zoom = window.standardWindowButton(.zoomButton), let bar = close.superview else { return 78 }
         if design.buttonStep == 0 { design.buttonStep = mini.frame.minX-close.frame.minX }
+        // In full screen the buttons belong to the system's own title bar, which
+        // lays them out itself. Moving them there makes it lay out again on
+        // every event, so leave them alone.
+        if window.styleMask.contains(.fullScreen) { return 18+2*design.buttonStep+zoom.frame.width }
         for (i,b) in [close,mini,zoom].enumerated() {
             let origin = NSPoint(x:18+CGFloat(i)*design.buttonStep,y:max(0,bar.bounds.height-22-b.frame.height/2))
             if b.frame.origin != origin { b.setFrameOrigin(origin) }
@@ -291,7 +311,11 @@ extension App {
 #endif
         if let currentPage {
             currentPage.frame = NSRect(x:card.minX,y:y,width:card.width,height:height)
-            fit(currentPage,card)
+            // The page is clear over the rounded sheet. Masking it to round its
+            // corners would make the system redraw the whole page off screen
+            // for every frame, which is costly at full-screen size.
+            currentPage.layer?.masksToBounds = false
+            currentPage.layer?.cornerRadius = 0
             return
         }
         defer { fit(active?.scroll,card); fit(preview,card) }
@@ -304,7 +328,9 @@ extension App {
             n.editor.hideNumbers = focus
             n.editor.dimOthers = focus
             let hang = focus ? min(inset,n.editor.textX-5):0
-            n.scroll.frame = NSRect(x:card.minX+inset-hang,y:y,width:max(1,width-2*inset+hang),height:height)
+            // In focus mode the view runs to the window's edge, where the scroll bar sits.
+            n.scroll.frame = NSRect(x:card.minX+inset-hang,y:y,width:max(1,width-inset*(focus ? 1:2)+hang),height:height)
+            n.editor.rightMargin = focus ? inset:0
             // Keep lines at a readable length and centre the column in the sheet.
             let edge:CGFloat = split ? 18:28
             let side = limitWidth ? max(edge,((width-column)/2).rounded(.down)):edge
@@ -357,68 +383,90 @@ extension App {
         d.searchBox.layer?.backgroundColor = style.fg.withAlphaComponent(horizontal ? 0:0.07).cgColor
         d.overflow.isHidden = true
         if !horizontal { arrangeDesign() }
-        tabsView.subviews.forEach { $0.removeFromSuperview() }
+        // Rows are kept and updated in place. Creating the system buttons again
+        // on every refresh made each tab change and every Settings open slow.
+        d.dividers.forEach { $0.removeFromSuperview() }
+        d.dividers.removeAll()
         tabMarkers.removeAll()
         dirtyShown = Set(tabs.filter(unsaved))
         var offset:CGFloat = 0
         var selected = NSRect.zero
         var labels = tabs.map { (name:$0.deletingPathExtension().lastPathComponent,tip:$0.path,current:!showingPage && $0 == active?.url,icon:"doc.text") }
         labels += pages.map { ($0.tab.title,$0.tab.title,$0 === currentPage,$0.tab.symbol) }
+        var used = 0
         func row(_ name:String,_ icon:String,_ current:Bool,_ action:Selector,_ tag:Int) -> HoverRow {
             let font = NSFont.systemFont(ofSize:13,weight:current ? .medium:.regular)
             let width = horizontal ? (ceil((name as NSString).size(withAttributes:[.font:font]).width)+64).clamped(106...216):max(1,tabsScroll.bounds.width)
-            let r = HoverRow(frame:NSRect(x:horizontal ? offset:0,y:horizontal ? 0:offset,width:width,height:30))
-            offset += horizontal ? width+3:32
-            r.current = current
-            r.tint = style.fg
-            let image = NSImageView(frame:NSRect(x:9,y:7,width:16,height:16))
-            image.image = NSImage(systemSymbolName:icon,accessibilityDescription:nil)
-            image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:12.5,weight:.medium)
-            image.contentTintColor = current ? style.accent:style.dim
-            r.addSubview(image)
-            let b = TabButton(title:name,target:self,action:action)
-            b.isBordered = false
-            b.tag = tag
-            b.alignment = .left
-            b.font = font
-            b.contentTintColor = current ? style.fg:style.fg.withAlphaComponent(0.72)
-            b.lineBreakMode = horizontal ? .byTruncatingMiddle:.byTruncatingTail
-            b.frame = NSRect(x:31,y:4,width:max(1,width-31-28),height:22)
-            r.addSubview(b)
-            r.button = b
-            tabsView.addSubview(r)
-            return r
-        }
-        for (i,label) in labels.enumerated() {
-            let isPinned = pinnedTab(i)
-            let r = row(label.name,isPinned ? "pin.fill":label.icon,label.current,#selector(tabClick(_:)),i)
-            r.button?.toolTip = label.tip
-            if tabs.indices.contains(i) {
-                r.button?.menu = FileContextMenu(app:self,url:tabs[i])
-                r.menu = r.button?.menu
-            }
-            let close = NSButton(image:NSImage(systemSymbolName:"xmark",accessibilityDescription:"Close")!,target:self,action:#selector(closeClick(_:)))
-            close.isBordered = false
-            close.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:9,weight:.semibold)
-            close.contentTintColor = style.dim
-            close.tag = i
-            close.toolTip = "Close "+label.name
-            close.frame = NSRect(x:r.bounds.width-25,y:6,width:18,height:18)
-            r.addSubview(close)
-            r.keepAccessory = horizontal && label.current
-            r.accessory = close
-            if tabs.indices.contains(i) {
-                let dot = NSView(frame:NSRect(x:r.bounds.width-19.5,y:11.5,width:7,height:7))
+            let r:HoverRow
+            if used < d.tabRows.count { r = d.tabRows[used] }
+            else {
+                r = HoverRow(frame:.zero)
+                let image = NSImageView(frame:NSRect(x:9,y:7,width:16,height:16))
+                image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:12.5,weight:.medium)
+                r.addSubview(image)
+                r.icon = image
+                let b = TabButton(title:name,target:self,action:action)
+                b.isBordered = false
+                b.alignment = .left
+                r.addSubview(b)
+                r.button = b
+                let close = NSButton(image:DesignParts.symbol("xmark","Close"),target:self,action:#selector(closeClick(_:)))
+                close.isBordered = false
+                close.symbolConfiguration = NSImage.SymbolConfiguration(pointSize:9,weight:.semibold)
+                r.addSubview(close)
+                r.accessory = close
+                let dot = NSView(frame:.zero)
                 dot.wantsLayer = true
                 dot.layer?.cornerRadius = 3.5
-                dot.layer?.backgroundColor = style.fg.withAlphaComponent(0.8).cgColor
                 dot.toolTip = "Unsaved changes"
                 r.addSubview(dot)
                 r.dot = dot
+                d.tabRows.append(r)
+                tabsView.addSubview(r)
+            }
+            used += 1
+            r.frame = NSRect(x:horizontal ? offset:0,y:horizontal ? 0:offset,width:width,height:30)
+            // A row that was dragged keeps its lifted look until it is laid out again.
+            if r.alphaValue != 1 { r.alphaValue = 1 }
+            r.layer?.zPosition = 0
+            offset += horizontal ? width+3:32
+            r.current = current
+            r.tint = style.fg
+            if r.iconName != icon { r.iconName = icon; r.icon?.image = DesignParts.symbol(icon,nil) }
+            r.icon?.contentTintColor = current ? style.accent:style.dim
+            if let b = r.button {
+                if b.title != name { b.title = name }
+                if b.action != action { b.action = action }
+                b.tag = tag
+                if b.font != font { b.font = font }
+                b.contentTintColor = current ? style.fg:style.fg.withAlphaComponent(0.72)
+                let mode:NSLineBreakMode = horizontal ? .byTruncatingMiddle:.byTruncatingTail
+                if b.lineBreakMode != mode { b.lineBreakMode = mode }
+                b.frame = NSRect(x:31,y:4,width:max(1,width-31-28),height:22)
+            }
+            r.accessory?.frame = NSRect(x:width-25,y:6,width:18,height:18)
+            r.accessory?.contentTintColor = style.dim
+            r.dot?.frame = NSRect(x:width-19.5,y:11.5,width:7,height:7)
+            r.dot?.layer?.backgroundColor = style.fg.withAlphaComponent(0.8).cgColor
+            return r
+        }
+        func tip(_ view:NSView?,_ text:String?) { if let view, view.toolTip != text { view.toolTip = text } }
+        for (i,label) in labels.enumerated() {
+            let isPinned = pinnedTab(i)
+            let r = row(label.name,isPinned ? "pin.fill":label.icon,label.current,#selector(tabClick(_:)),i)
+            tip(r.button,label.tip)
+            let menu = tabs.indices.contains(i) ? FileContextMenu(app:self,url:tabs[i]):nil
+            r.button?.menu = menu
+            r.menu = menu
+            r.accessory?.tag = i
+            tip(r.accessory,"Close "+label.name)
+            r.plain = false
+            r.keepAccessory = horizontal && label.current
+            if tabs.indices.contains(i) {
                 r.unsaved = dirtyShown.contains(tabs[i])
                 tabMarkers[tabs[i]] = { [weak r] on in r?.unsaved = on }
-            }
-            r.paint(false)
+            } else { r.unsaved = false }
+            r.repaint()
             if label.current { selected = r.frame }
             if hasPinDivider && i == pinned.count-1 {
                 let frame = horizontal ? NSRect(x:offset+3,y:6,width:1,height:18)
@@ -426,18 +474,30 @@ extension App {
                 let line = Panel(frame:frame)
                 line.fill(style.fg.withAlphaComponent(0.10))
                 tabsView.addSubview(line)
+                d.dividers.append(line)
                 offset += 11
             }
         }
         if horizontal {
             d.stripWidth = max(0,offset-3)
             d.selectedTab = selected
-            tabsView.frame = NSRect(x:0,y:0,width:max(1,d.stripWidth),height:30)
-            arrangeDesign()
         } else {
             let add = row("New Note","plus",false,#selector(newNote),Int.max)
             add.button?.contentTintColor = style.dim
-            add.paint(false)
+            tip(add.button,nil)
+            add.button?.menu = nil
+            add.menu = nil
+            add.plain = true
+            add.keepAccessory = false
+            add.unsaved = false
+            add.repaint()
+        }
+        for extra in d.tabRows[used...] { extra.removeFromSuperview() }
+        d.tabRows.removeSubrange(used...)
+        if horizontal {
+            tabsView.frame = NSRect(x:0,y:0,width:max(1,d.stripWidth),height:30)
+            arrangeDesign()
+        } else {
             tabsView.frame = NSRect(x:0,y:0,width:max(1,tabsScroll.bounds.width),height:max(offset,tabsScroll.bounds.height))
         }
         if selected != .zero { tabsView.scrollToVisible(selected) }

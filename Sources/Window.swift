@@ -39,6 +39,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
     var displaySyncItem:NSMenuItem?
     var pages = [PreferencePage]()
     var currentPage:PreferencePage?
+    var closedPages = [PreferenceTab:PreferencePage]()
     var restoredPages = [PreferenceTab]()
     var restoredPage:PreferenceTab?
 #if METAL_EDITOR && !BLIND
@@ -174,6 +175,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         ready = true
 #if METAL_EDITOR && !BLIND
         if workspaceFree { newDraft() }
+        if !secondary { FontList.warm() }
 #endif
         if let initial { openNote(initial) }
         if active == nil { refresh() }
@@ -199,6 +201,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         return true
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
+#if METAL_EDITOR && !BLIND
+    func applicationDidResignActive(_ notification:Notification) {
+        for app in App.controllers { app.prewarmSettings() }
+    }
+#endif
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
 #if METAL_EDITOR && !BLIND
         for app in App.controllers where !app.finishSession(quitting:true) { return .terminateCancel }
@@ -367,12 +374,21 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         }
     }
     func refresh() {
-        window.appearance = NSAppearance(named:style.dark ? .darkAqua:.aqua)
-        window.backgroundColor = style.bg
-        window.title = active?.url.lastPathComponent ?? "Leaf"
-        window.representedURL = showingPage ? nil:active?.url
+        // Assigning an appearance, even the same one, makes every control in the
+        // window work out its look again, so only assign it when it changes.
+        let look:NSAppearance.Name = style.dark ? .darkAqua:.aqua
+        if window.appearance?.name != look { window.appearance = NSAppearance(named:look) }
+#if !DESIGN
+        if window.backgroundColor != style.bg { window.backgroundColor = style.bg }
+#endif
+        var name = active?.url.lastPathComponent ?? "Leaf"
 #if METAL_EDITOR && !BLIND
-        if let currentPage { window.title = currentPage.tab.title }
+        if let currentPage { name = currentPage.tab.title }
+#endif
+        if window.title != name { window.title = name }
+        let shown = showingPage ? nil:active?.url
+        if window.representedURL != shown { window.representedURL = shown }
+#if METAL_EDITOR && !BLIND
         recordTabVisit()
 #endif
         canvas.fill(style.bg)
@@ -390,9 +406,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
 #if METAL_EDITOR && !BLIND
         syncWatches()
 #endif
-        modes.selectedSegmentBezelColor = style.theme == 2 ? style.accent : nil
 #if DESIGN
         refreshDesign()
+#else
+        modes.selectedSegmentBezelColor = style.theme == 2 ? style.accent : nil
 #endif
         empty.textColor = style.dim
         empty.isHidden = showingPage || active != nil

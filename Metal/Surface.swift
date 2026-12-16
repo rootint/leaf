@@ -109,6 +109,9 @@ final class Editor: NSView, NSTextInputClient {
     private var drawing = false, again = false, scheduled = false
     private var tiles = [Tile]()
     private var thumb:NSRect = .zero
+    // Empty space kept to the right of the text. Focus mode uses it so the
+    // view can reach the window's edge and put the scroll bar there.
+    var rightMargin:CGFloat = 0 { didSet { if rightMargin != oldValue { resized() } } }
     var lastTileCount:Int { tiles.count }
     var frames = 0
     var drawnGlyphs = 0
@@ -201,7 +204,7 @@ final class Editor: NSView, NSTextInputClient {
         surface.backgroundColor = style.bg.cgColor
         CATransaction.commit()
         layoutX = textX
-        layoutEngine.resize(bounds.width-textX-padX-3)
+        layoutEngine.resize(bounds.width-textX-padX-3-rightMargin)
         if style.typewriter && followsCaret { centerCaret() }
         else { scrollY = min(scrollY,maxY) }
         schedule()
@@ -270,7 +273,7 @@ final class Editor: NSView, NSTextInputClient {
                 let lower = start+row.range.location
                 let upper = start+NSMaxRange(row.range)
                 if i == caret.line && j == caret.sub { caretTop = y }
-                if let c = lineColor, i == caret.line { tiles.append(Tile(0,y,width,h,c)) }
+                if let c = lineColor, i == caret.line { tiles.append(Tile(0,y,width-Float(rightMargin*factor),h,c)) }
                 if j == 0 && style.lineNumbers && !hideNumbers {
                     let n = layoutEngine.number(i+1,current:i == caret.line)
                     let nx = Float(((numberRight-n.width)*factor).rounded())
@@ -338,7 +341,7 @@ final class Editor: NSView, NSTextInputClient {
 #if DESIGN
             // A capsule: one tile for the straight part and a tile per pixel
             // row for each rounded end.
-            let color = Vec4(accent.x,accent.y,accent.z,0.32*thumbOpacity)
+            let color = Vec4(accent.x,accent.y,accent.z,0.2*thumbOpacity)
             let x0 = (Float(thumb.minX)*px).rounded(), y0 = (Float(thumb.minY)*px).rounded()
             let tw = (4*px).rounded(), th = max(tw,(Float(height)*px).rounded()), r = tw/2
             let rows = Int(r)

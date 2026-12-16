@@ -314,8 +314,8 @@ extension App {
         require(active?.editor.head == 1304 && abs(active!.editor.scrollY-beforePagesY) < 1,"preserve editor position")
         print("PASS Settings and Keyboard Shortcuts tabs, deduplication, navigation, close and session state")
         func toggleSetting(_ label:String,_ enabled:Bool,from previous:Bool) {
-            func findSwitch(_ view:NSView) -> NSSwitch? {
-                if let control = view as? NSSwitch, control.accessibilityLabel() == label { return control }
+            func findSwitch(_ view:NSView) -> Toggle? {
+                if let control = view as? Toggle, control.accessibilityLabel() == label { return control }
                 for child in view.subviews {
                     if let control = findSwitch(child) { return control }
                 }
@@ -578,6 +578,53 @@ extension App {
             try? fm.removeItem(at:recoveryFolder)
             recoveryFolder = savedRecovery
             try? fm.removeItem(at:draftsFolder)
+            // Settings: a closed page is reused, switches are the light kind, and
+            // an unchanged folder does not rebuild the sidebar rows.
+            closedPages.removeAll()
+            showPage(.settings)
+            let firstPage = currentPage!
+            func toggles(_ v:NSView) -> [Toggle] { (v as? Toggle).map { [$0] } ?? v.subviews.flatMap(toggles) }
+            func systemSwitches(_ v:NSView) -> Int { (v is NSSwitch ? 1:0)+v.subviews.map(systemSwitches).reduce(0,+) }
+            require(toggles(firstPage).count >= 10 && systemSwitches(firstPage) == 0,"Settings uses light switches")
+            let lineToggle = toggles(firstPage).first { $0.accessibilityLabel() == "Line numbers" }!
+            let hadNumbers = style.lineNumbers
+            lineToggle.performClick(nil)
+            require(style.lineNumbers != hadNumbers && lineToggle.state == (style.lineNumbers ? .on:.off),"a switch click changes its setting")
+            lineToggle.performClick(nil)
+            require(style.lineNumbers == hadNumbers,"and back")
+            closePage(firstPage)
+            require(pages.isEmpty && closedPages[.settings] === firstPage,"closed Settings page is kept")
+            showPage(.settings)
+            require(currentPage === firstPage && pages.count == 1 && closedPages.isEmpty,"reopening reuses the page")
+            closePage(firstPage)
+            openNote(originalTabs.first!)
+            let rowBefore = book.tree.view(atColumn:0,row:0,makeIfNecessary:true)
+            book.refresh()
+            require(book.tree.view(atColumn:0,row:0,makeIfNecessary:true) === rowBefore,"unchanged folder keeps its sidebar rows")
+            let extra = root.appendingPathComponent("AAA first.md")
+            try! "x".write(to:extra,atomically:true,encoding:.utf8)
+            book.refresh()
+            require((0..<book.tree.numberOfRows).contains { (book.tree.item(atRow:$0) as? Entry)?.url.lastPathComponent == "AAA first.md" },"a new file still appears in the sidebar")
+            try! fm.removeItem(at:extra)
+            book.refresh()
+            // Tab rows are updated in place, not rebuilt, when the tab changes.
+            openNote(originalTabs[0])
+            let keptRows = design.tabRows
+            openNote(originalTabs[1])
+            require(design.tabRows.count == keptRows.count && zip(design.tabRows,keptRows).allSatisfy { $0 === $1 },"switching tabs keeps the tab rows")
+            require(design.tabRows.filter(\.current).count == 1 && design.tabRows.first(where:\.current)?.button?.title == originalTabs[1].deletingPathExtension().lastPathComponent,"the current row follows the tab")
+            showPage(.settings)
+            require(design.tabRows.filter(\.current).first?.button?.title == "Settings","the Settings row is current")
+            if let current = currentPage { closePage(current) }
+            let tabRowCount = tabsView.subviews.compactMap { $0 as? HoverRow }.count
+            require(tabRowCount == design.tabRows.count && tabRowCount == tabs.count+(headerTabs ? 0:1),"no stale tab rows are left")
+            // A refresh must not touch the window colour, appearance or title when
+            // nothing changed: each change makes every control update.
+            let colourBefore = window.backgroundColor, lookBefore = window.appearance
+            refresh()
+            require(window.backgroundColor == colourBefore && window.appearance === lookBefore,"refresh leaves an unchanged window alone")
+            openNote(originalTabs[0])
+            print("PASS Settings page reuse, light switches and sidebar refresh")
             print("PASS untitled notes survive a crash, a restart and quitting")
             print("PASS command discovery, wiki completion, independent windows, assets and first save")
             try? fm.removeItem(at:root)

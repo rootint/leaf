@@ -123,12 +123,29 @@ extension App {
         hidePage()
         let page:PreferencePage
         if let existing = pages.first(where:{ $0.tab == kind }) { page = existing }
-        else { page = PreferencePage(self,kind); pages.append(page) }
+        else {
+            // Building a page is slow, so a closed one is kept and reused.
+            if let kept = closedPages.removeValue(forKey:kind) { page = kept; page.reopen() }
+            else { page = PreferencePage(self,kind) }
+            pages.append(page)
+        }
         currentPage = page
-        canvas.addSubview(page)
+        if page.superview !== canvas { canvas.addSubview(page) }
+        page.isHidden = false
         page.updateValues()
         refresh()
         page.focusSearch()
+    }
+    // Build and lay out the Settings page while Leaf is in the background, so
+    // that the first time it opens does not pay for it.
+    func prewarmSettings() {
+        guard ready, !isTesting, closedPages[.settings] == nil, !pages.contains(where:{ $0.tab == .settings }) else { return }
+        let page = PreferencePage(self,.settings)
+        page.isHidden = true
+        page.frame = active?.scroll.frame ?? canvas.bounds
+        canvas.addSubview(page,positioned:.below,relativeTo:nil)
+        page.layoutSubtreeIfNeeded()
+        closedPages[.settings] = page
     }
     func hidePage() {
         currentPage?.leave()
@@ -138,6 +155,7 @@ extension App {
         let selected = currentPage === page
         if selected { hidePage() }
         pages.removeAll { $0 === page }
+        closedPages[page.tab] = page
         tabHistory.removeAll { $0 == .page(page.tab) }
         if selected,let remaining = pages.last { showPage(remaining.tab); return }
         if closeIfEmpty() { return }

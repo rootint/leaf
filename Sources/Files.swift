@@ -130,13 +130,18 @@ final class FileRow: NSTableRowView {
 final class Explorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSTextFieldDelegate {
     let tree = NSOutlineView()
     let scroll = NSScrollView()
-    var root:Entry
+    // Replacing the folder always rebuilds the rows.
+    var root:Entry { didSet { shownListing.removeAll() } }
     var style = Style()
     var choose:((URL)->Void)?
     var rowColor:NSColor?
     // Show note names without the Markdown extension.
     var hideExtensions = false
     private var pending:Entry?, pendingHost:Entry?
+    private struct Look:Equatable {
+        let style:Style, rowColor:NSColor?, rowInset:CGFloat, textDrop:CGFloat, hideExtensions:Bool
+    }
+    private var shownListing = [String](), shownLook:Look?
     var failed:((Error)->Void)?
     var finished:(()->Void)?
     // Add an editable row for a new folder. Return creates it, Escape or an
@@ -168,6 +173,8 @@ final class Explorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         pending = nil
         pendingHost = nil
         host.kids?.removeAll { $0 === row }
+        // The row being named is on screen, so the rows must be rebuilt.
+        shownListing.removeAll()
         let clean = (name ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
         var created:URL?
         if !clean.isEmpty {
@@ -224,7 +231,20 @@ final class Explorer: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         // A reload would discard the row that is being named.
         guard pending == nil else { return }
         let expanded = (0..<tree.numberOfRows).compactMap { tree.item(atRow:$0) as? Entry }.filter { tree.isItemExpanded($0) }.map(\.url)
-        root = Entry(root.url)
+        // Rebuilding every row is the slow part, and this runs on each tab
+        // change. Skip it when the visible folders list the same files and
+        // the rows would look the same.
+        let fresh = Entry(root.url)
+        var listing = [fresh.url.path]
+        for folder in [fresh]+expanded.map({ Entry($0) }) {
+            listing.append(">"+folder.url.path)
+            listing += folder.children().map { $0.url.lastPathComponent+($0.folder ? "/":"") }
+        }
+        let look = Look(style:style,rowColor:rowColor,rowInset:rowInset,textDrop:textDrop,hideExtensions:hideExtensions)
+        if listing == shownListing && look == shownLook && tree.numberOfRows > 0 { reveal(current); return }
+        root = fresh
+        shownListing = listing
+        shownLook = look
         tree.reloadData()
         var i = 0
         while i < tree.numberOfRows {
