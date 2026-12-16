@@ -90,6 +90,7 @@ final class DesignParts {
         symbols[name] = image
         return image
     }
+    let motion = PaneMotion(), pill = StatusPill(frame:.zero)
     var changingFullScreen = false
     var selectedTab = NSRect.zero
     let overflow = NSButton(image:NSImage(systemSymbolName:"chevron.down",accessibilityDescription:"Show all tabs")!,target:nil,action:nil)
@@ -139,6 +140,7 @@ extension App {
         canvas.addSubview(d.frame)
         d.frame.wantsLayer = true
         d.frame.layer?.zPosition = 50
+        buildPill()
         d.title.font = .systemFont(ofSize:13,weight:.semibold)
         d.title.lineBreakMode = .byTruncatingMiddle
         top.addSubview(d.title)
@@ -206,6 +208,7 @@ extension App {
         book.rowInset = 0
         book.textDrop = 2
         book.rowColor = style.fg.withAlphaComponent(0.10)
+        refreshPill()
 #if EXPERIMENT
         refreshExperiment()
 #endif
@@ -213,10 +216,12 @@ extension App {
     // AppKit moves the controls into a separate, auto-revealing title bar.
     // Hand them back before the animation, even if Focus hid them earlier.
     func windowWillEnterFullScreen(_ notification:Notification) {
+        design.motion.clock.finish()
         design.changingFullScreen = true
         setWindowButtonsHidden(false)
     }
     func windowWillExitFullScreen(_ notification:Notification) {
+        design.motion.clock.finish()
         design.changingFullScreen = true
     }
     private func finishFullScreenChange() {
@@ -245,19 +250,40 @@ extension App {
     func arrangeDesign() {
         let w = canvas.bounds.width, h = canvas.bounds.height
         guard w > 0 && h > 0 && actions.count >= 5 else { return }
-        let d = design
-        let margin:CGFloat = focusVisible ? 0:6
-        let left:CGFloat = showSide ? min(250,max(196,w*0.22)).rounded():0
-
-        let header:CGFloat = focusVisible ? 0:44, centre:CGFloat = 22, cy = centre-14
-        let lights = layoutWindowButtons()
-        let cardX = showSide ? left:margin
-        let card = NSRect(x:cardX,y:header,width:max(1,w-cardX-margin),height:max(1,h-header-margin))
-        // The sidebar toggle stays beside the window buttons.
-        sidebar.frame = NSRect(x:0,y:0,width:left,height:h)
-        let toggle = actions[2], host:NSView = showSide ? sidebar:top
+        let d = design, motion = d.motion, state = motion.state
+        let left = min(250,max(196,w*0.22)).rounded()
+        let visible = (left*state.side).rounded()
+        let chrome = 1-state.focus
+        let header:CGFloat = 44, centre:CGFloat = 22, cy = centre-14
+        let margin = (6*chrome).rounded()
+        let cardX = (visible+6*(chrome-state.side)).rounded()
+        let y = (header*chrome).rounded()
+        let card = NSRect(x:cardX,y:y,width:max(1,w-cardX-margin),height:max(1,h-y-margin))
+        let moving = motion.clock.running
+        if !moving || (!focusVisible && motion.progress == 0) { motion.lights = layoutWindowButtons() }
+        let lights = motion.lights
+        sidebar.isHidden = state.side == 0 && !showSide
+        top.isHidden = chrome == 0 && focusVisible
+        // The sheet rises behind the fading header in Focus.
+        top.layer?.zPosition = moving && state.focus > 0 ? 51:0
+        top.alphaValue = chrome
+        sidebar.alphaValue = chrome
+        d.card.isHidden = top.isHidden
+        d.frame.isHidden = top.isHidden
+        d.frame.alphaValue = chrome*chrome
+        divider.isHidden = showingPage || (state.split == 0 && !(previewing && mode == .split))
+        divider.alphaValue = state.split
+        if !moving && !previewing && preview != nil { removePreview() }
+        sidebar.frame = NSRect(x:visible-left,y:0,width:left,height:h)
+        // Bridge the two hosts in canvas coordinates so the toggle always
+        // stays between the window buttons and the leading tab.
+        let floating = moving && (showSide || state.side > 0)
+        let toggle = actions[2], host:NSView = floating ? canvas:(showSide ? sidebar:top)
         if toggle.superview !== host { host.addSubview(toggle) }
-        toggle.frame = showSide ? NSRect(x:left-35,y:cy,width:30,height:28):NSRect(x:lights+10,y:cy,width:30,height:28)
+        let toggleX = ((lights+10)*(1-state.side)+(left-35)*state.side).rounded()
+        toggle.frame = NSRect(x:toggleX,y:cy,width:30,height:28)
+        toggle.alphaValue = floating ? chrome:1
+        toggle.layer?.zPosition = floating ? 52:0
         let inner = max(1,left-20)
         let horizontal = headerTabs
         let filesTop:CGFloat
@@ -278,12 +304,12 @@ extension App {
         book.scroll.frame = NSRect(x:10,y:filesTop+24,width:inner,height:max(1,h-filesTop-32))
 
         // Use the existing title area for tabs so the note keeps its full height.
-        let topX = showSide ? left:0, area = w-topX
+        let topX = visible, area = w-topX
         top.frame = NSRect(x:topX,y:0,width:area,height:header)
         actions[4].frame = NSRect(x:area-margin-32,y:cy,width:30,height:28)
         actions[3].frame = NSRect(x:area-margin-66,y:cy,width:30,height:28)
         modes.isHidden = true
-        let titleX:CGFloat = showSide ? 8:lights+50
+        let titleX = (8*state.side+(lights+50)*(1-state.side)).rounded()
         if horizontal {
             let controls = showingPage ? actions[4].frame.minX:actions[3].frame.minX
             d.searchBox.frame = NSRect(x:controls-34,y:cy,width:30,height:28)
@@ -305,7 +331,6 @@ extension App {
         d.card.frame = card
         d.frame.frame = card
         empty.frame = NSRect(x:card.minX,y:card.midY-15,width:card.width,height:30)
-        let y = card.minY
         if !findBar.isHidden {
             // The find bar floats over the top right corner, so opening it
             // does not move the text.
@@ -317,6 +342,7 @@ extension App {
 #else
         let height = max(1,card.maxY-y)
 #endif
+        arrangePill(card,bottom:y+height)
         if let currentPage {
             currentPage.frame = NSRect(x:card.minX,y:y,width:card.width,height:height)
             // The page is clear over the rounded sheet. Masking it to round its
@@ -330,17 +356,24 @@ extension App {
         defer { fit(active?.scroll,card); fit(preview,card) }
 #endif
         let split = previewing && mode == .split
-        let width = split ? (card.width*ratio).clamped(210...max(210,card.width-210)).rounded():card.width
-        let x = split ? card.minX+width:card.minX
+        let edgeX:CGFloat = focusVisible ? 0:6
+        let targetLeft = showSide ? left:edgeX
+        let targetTop:CGFloat = focusVisible ? 0:header
+        let targetWidth = max(1,w-targetLeft-edgeX)
+        func divided(_ width:CGFloat) -> CGFloat { (width*ratio).clamped(210...max(210,width-210)).rounded() }
+        let width = split ? divided(targetWidth):targetWidth
+        let x = (card.maxX-state.split*(card.width-divided(card.width))-state.read*card.width).rounded()
+        let targetHeight = max(1,h-targetTop-edgeX-(card.height-height))
         if let n = active {
-            let column = floor(("M" as NSString).size(withAttributes:[.font:style.font]).width*CGFloat(style.columns))+12
-            let inset = focus ? max(24,((card.width-column)/2).rounded()):0
+            n.scroll.isHidden = state.read == 1 && previewing && mode == .read
+            let column = floor(n.editor.layoutEngine.advance*CGFloat(style.columns))+12
+            let inset = focus ? max(24,((targetWidth-column)/2).rounded()):0
             n.editor.hideNumbers = focus
             n.editor.dimOthers = focus
-            let hang = focus ? min(inset,n.editor.textX-5):0
+            // In split view the pill sits over the preview instead.
+            n.editor.covered = split ? 0:pillRoom
             // In focus mode the view runs to the window's edge, where the scroll bar sits.
-            n.scroll.frame = NSRect(x:card.minX+inset-hang,y:y,width:max(1,width-inset*(focus ? 1:2)+hang),height:height)
-            n.editor.rightMargin = focus ? inset:0
+            let editorSize = NSSize(width:max(1,width-inset),height:targetHeight)
             // Keep lines at a readable length and centre the column in the sheet.
             let edge:CGFloat = split ? 18:28
             let side = limitWidth ? max(edge,((width-column)/2).rounded(.down)):edge
@@ -350,13 +383,28 @@ extension App {
             let above:CGFloat = 24
 #endif
             let pad = NSSize(width:focus ? 0:side,height:focus ? max(45,h*0.105):above)
-            if n.editor.textContainerInset != pad { n.editor.textContainerInset = pad }
+            n.editor.configureViewport(size:editorSize,inset:pad,right:focus ? inset:0)
+            var origin = NSPoint(x:targetLeft+inset,y:targetTop)
+            if moving {
+                origin.x += ((motion.source.x-origin.x-n.editor.textX)*(1-motion.progress)).rounded()
+                origin.y += ((motion.source.y-origin.y-n.editor.padY)*(1-motion.progress)).rounded()
+            }
+            if origin != n.scroll.frame.origin { n.scroll.setFrameOrigin(origin) }
+            if moving {
+                let viewport = NSRect(x:card.minX,y:y,width:max(0,x-card.minX),height:height)
+                motion.clip(n.scroll,to:viewport,in:canvas)
+            }
         }
         divider.frame = NSRect(x:x-4,y:y,width:9,height:height)
         if let preview {
-            preview.frame = NSRect(x:x+1,y:y,width:max(1,card.maxX-x-1),height:height)
+            let size = previewing ? NSSize(width:max(1,targetWidth-(split ? width:0)-1),height:targetHeight):preview.frame.size
+            preview.frame = NSRect(origin:NSPoint(x:x+1,y:y),size:size)
+            if moving { motion.clip(preview,to:card,in:canvas) }
+            preview.alphaValue = chrome
+            guard previewing else { return }
             let pad = max(22,(preview.frame.width-760)/2)
-            let inset = NSSize(width:pad,height:24)
+            // The reader keeps its top margin and puts the rest below the text.
+            let inset = NSSize(width:pad,height:max(24,(24+pillRoom)/2))
             if reader?.textContainerInset != inset { reader?.textContainerInset = inset }
             if abs(lastWidth-preview.frame.width) > 2 {
                 lastWidth = preview.frame.width

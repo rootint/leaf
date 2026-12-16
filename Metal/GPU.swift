@@ -170,8 +170,14 @@ final class Painter {
                 ready()
             }
         }
-        cmd.present(drawable)
-        cmd.commit()
+        if layer.presentsWithTransaction {
+            cmd.commit()
+            cmd.waitUntilScheduled()
+            drawable.present()
+        } else {
+            cmd.present(drawable)
+            cmd.commit()
+        }
         return true
     }
 }

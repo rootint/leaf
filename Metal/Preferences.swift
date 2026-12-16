@@ -69,6 +69,7 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
     private let size = NSTextField(), spacing = NSTextField(), columns = NSTextField(), dim = NSTextField()
 #if DESIGN
     private let horizontalTabs = Toggle()
+    private let pill = Toggle(), pillItems = PillItem.allCases.map { (item:$0,toggle:Toggle()) }
 #endif
     private let recentTabs = Toggle()
     private let autosave = Toggle(), saveOnBlur = Toggle(), saveDelay = NSTextField()
@@ -152,6 +153,8 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
         add("Appearance","Line numbers","Show the line number gutter",numbers)
 #if DESIGN
         add("Appearance","Horizontal tabs","Show tabs at the top and keep the sidebar for files",horizontalTabs)
+        add("Status pill","Show status pill","A small readout at the bottom right of the note. Hidden in focus mode",pill)
+        for (item,toggle) in pillItems { add("Status pill",item.title,item.detail,toggle) }
 #endif
         add("Navigation","Control-Tab in recent order","Ctrl+Tab returns to the previous tab. Hold Ctrl to keep cycling.",recentTabs)
         add("Typography","Editor font","Choose an installed font family",family)
@@ -192,6 +195,8 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
             app.drawTabs()
             return
         }
+        if sender === pill { app.setPill(on:pill.state == .on); return }
+        if let row = pillItems.first(where:{ $0.toggle === sender }) { app.setPill(row.item,row.toggle.state == .on); return }
 #endif
         if sender === autosave {
             app.dict.set(autosave.state != .on,forKey:"noAutosave")
@@ -313,6 +318,8 @@ final class PreferencePage:Panel, NSSearchFieldDelegate {
             numbers.state = style.lineNumbers ? .on:.off
 #if DESIGN
             horizontalTabs.state = app.design.horizontalTabs ? .on:.off
+            pill.state = app.design.pill.on ? .on:.off
+            for (item,toggle) in pillItems { toggle.state = app.design.pill.items.contains(item) ? .on:.off }
 #endif
             ligatures.state = style.ligatures ? .on:.off
             anyCase.state = style.ignoreCase ? .on:.off

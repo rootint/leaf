@@ -31,7 +31,16 @@ extension App {
                 }
                 finish("GPU did not finish drawing")
             }
-            await waitForGPU()
+            @MainActor func waitForMotion() async {
+                for _ in 0..<150 {
+                    if !design.motion.clock.running && !e.paragraphFade.clock.running { break }
+                    try? await Task.sleep(for:.milliseconds(10))
+                }
+                guard !design.motion.clock.running,!e.paragraphFade.clock.running,
+                      e.layer?.mask == nil,preview?.layer?.mask == nil else { finish("unfinished animation") }
+                await waitForGPU()
+            }
+            await waitForMotion()
             var syncs = 0
             let sync = e.onScroll
             e.onScroll = { syncs += 1; sync?() }
@@ -74,6 +83,28 @@ extension App {
             refresh()
             try? await Task.sleep(for:.milliseconds(150))
             checkHeader(fullScreen:false)
+            let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let closed = design.card.frame
+            toggleSide()
+            let targetSize = e.frame.size
+            try? await Task.sleep(for:.milliseconds(60))
+            if !reduced && design.motion.clock.running {
+                guard design.card.frame.minX > closed.minX,design.card.frame.minX < sidebar.frame.width,
+                      e.frame.size == targetSize else { finish("sidebar reveal") }
+            }
+            let partial = design.card.frame
+            toggleSide()
+            if !reduced && design.motion.clock.running && design.card.frame != partial { finish("sidebar reversal") }
+            await waitForMotion()
+            guard design.card.frame == closed,sidebar.isHidden else { finish("sidebar end") }
+            toggleSplit()
+            await waitForMotion()
+            guard preview == nil,divider.isHidden, e.frame.width == closed.width else { finish("close split") }
+            toggleSplit()
+            let previewSize = preview?.frame.size
+            await waitForMotion()
+            guard preview?.frame.size == previewSize,preview?.frame.minX == e.frame.maxX+1 else { finish("open split") }
+            print("PASS sidebar reversal, split reveal and stable text layout")
             let center = NotificationCenter.default
             let entered = center.notifications(named:NSWindow.didEnterFullScreenNotification,object:window).makeAsyncIterator()
             window.toggleFullScreen(nil)
@@ -86,15 +117,26 @@ extension App {
             }
             guard window.occlusionState.contains(.visible) else { finish("test window occluded") }
             guard window.styleMask.contains(.fullScreen),e.layer?.cornerRadius == 0,
-                  let preview,preview.layer?.cornerRadius == 0,design.frame.surround != nil else { finish("full screen layout") }
+                  preview?.layer?.cornerRadius == 0,design.frame.surround != nil else { finish("full screen layout") }
             checkHeader(fullScreen:true)
             design.horizontalTabs = false
             refresh()
             checkHeader(fullScreen:true)
             toggleFocus()
+            await waitForMotion()
             guard focusVisible,top.isHidden else { finish("full screen focus") }
             checkButtons(hidden:false)
+            if style.focusDim > 0 {
+                let dimmed = Float(100-style.focusDim)/100
+                guard e.paragraphFade.opacity(0) == 1,e.paragraphFade.opacity(2) == dimmed else { finish("initial focus dimming") }
+                e.move(to:e.buffer.offsets.before(2))
+                await waitForMotion()
+                guard e.paragraphFade.opacity(2) == 1,e.paragraphFade.opacity(0) == dimmed else { finish("paragraph fade") }
+                e.move(to:0)
+            }
             toggleFocus()
+            await waitForMotion()
+            guard let preview,e.paragraphFade.opacity(0) == 1,e.paragraphFade.opacity(2) == 1 else { finish("leave focus") }
             checkHeader(fullScreen:true)
             print("PASS full screen title, tabs and Focus buttons")
             guard (e.layer as? CAMetalLayer)?.maximumDrawableCount == 3 else { finish("drawable pool") }
@@ -136,6 +178,7 @@ extension App {
             try? await Task.sleep(for:.milliseconds(150))
             checkHeader(fullScreen:false)
             toggleFocus()
+            await waitForMotion()
             checkButtons(hidden:true)
             let focusedEntry = center.notifications(named:NSWindow.didEnterFullScreenNotification,object:window).makeAsyncIterator()
             window.toggleFullScreen(nil)
@@ -146,7 +189,7 @@ extension App {
             _ = await focusedExit.next()
             checkButtons(hidden:true)
             toggleFocus()
-            try? await Task.sleep(for:.milliseconds(150))
+            await waitForMotion()
             checkHeader(fullScreen:false)
             print("PASS entering and leaving full screen while focused")
             finish()

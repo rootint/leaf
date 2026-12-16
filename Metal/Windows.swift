@@ -38,6 +38,11 @@ extension App {
         if ready { refresh(); currentPage?.updateValues() }
     }
     func windowWillClose(_ notification:Notification) {
+#if DESIGN
+        design.motion.clock.stop()
+        design.motion.clearCrop()
+        design.pill.timer?.invalidate()
+#endif
         ready = false
         watches.removeAll()
         folderWatch = nil

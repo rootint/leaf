@@ -33,6 +33,12 @@ final class Editor: NSView, NSTextInputClient {
     private(set) var followsCaret = true
     private var selectingWithMouse = false
     var dragHandle:CGFloat?
+#if DESIGN
+    let paragraphFade = ParagraphFade()
+    // Reports a new caret, selection or text length, at most once per frame.
+    var onCaret:(()->Void)?
+    private var reported = [Int]()
+#endif
     // Focus mode dims every paragraph except the one being edited.
     var dimOthers = false { didSet { if dimOthers != oldValue { schedule() } } }
     // The caret blinks with a short fade. It stays solid for half a second
@@ -100,7 +106,15 @@ final class Editor: NSView, NSTextInputClient {
     // Give the first and last rows enough room to reach the middle.
     var padY:CGFloat { style.typewriter ? max(0,(bounds.height-lineH)/2):textContainerInset.height }
     var lineH:CGFloat { layoutEngine.height }
-    var maxY:CGFloat { max(0,2*padY+CGFloat(buffer.visual.total)*lineH-bounds.height) }
+    // Height hidden at the bottom by the status pill. The last line scrolls clear of it.
+    var covered:CGFloat = 0 {
+        didSet {
+            guard covered != oldValue else { return }
+            if !style.typewriter { scrollY = min(scrollY,maxY) }
+            schedule()
+        }
+    }
+    var maxY:CGFloat { max(0,padY+max(padY,covered)+CGFloat(buffer.visual.total)*lineH-bounds.height) }
     var scrollFraction:CGFloat { scrollY/max(1,maxY) }
     var textContainerInset = NSSize(width:28,height:24) {
         didSet { if textContainerInset != oldValue { resized() } }
@@ -165,6 +179,9 @@ final class Editor: NSView, NSTextInputClient {
             }
             resized()
         } else {
+#if DESIGN
+            paragraphFade.clock.finish()
+#endif
             if let metal = layer as? CAMetalLayer { metal.drawableSize = CGSize(width:1,height:1) }
             tiles.removeAll()
         }
@@ -199,7 +216,33 @@ final class Editor: NSView, NSTextInputClient {
         resized()
         scrollRangeToVisible(selectedRange())
     }
+    // A pane transition changes the size and both margins together. Reflow once.
+    // Its picture joins the same Core Animation commit as the new frame.
+    // Otherwise the old picture is stretched over the new frame for a refresh.
+    private var settingViewport = false
+    private(set) var joiningCommit = false
+    func configureViewport(size:NSSize,inset:NSSize,right:CGFloat) {
+        guard size != frame.size || inset != textContainerInset || right != rightMargin else { return }
+        settingViewport = true
+        setFrameSize(size)
+        rightMargin = right
+        textContainerInset = inset
+        settingViewport = false
+        if let window, window.isVisible, !window.inLiveResize, !isHiddenOrHasHiddenAncestor {
+            joiningCommit = true
+            needsLayout = true
+        }
+        resized()
+    }
+    // AppKit lays views out just before it commits their frames.
+    override func layout() {
+        super.layout()
+        guard joiningCommit else { return }
+        if scheduled { drawFrame() }
+        joiningCommit = false
+    }
     private func resized() {
+        guard !settingViewport else { return }
         guard let surface = layer as? CAMetalLayer, bounds.width > 0, bounds.height > 0 else { return }
         let factor = window?.backingScaleFactor ?? 2
         CATransaction.begin()
@@ -225,7 +268,9 @@ final class Editor: NSView, NSTextInputClient {
     func drawFrame() {
         scheduled = false
         guard let window, !isHiddenOrHasHiddenAncestor, bounds.width > 1, bounds.height > 1, !window.isMiniaturized else { return }
-        if drawing { again = true; return }
+        // A spare drawable lets a layout change draw over a frame in flight.
+        if drawing && !joiningCommit { again = true; return }
+        if screen.presentsWithTransaction != joiningCommit { screen.presentsWithTransaction = joiningCommit }
         if layoutX != textX { resized() }
         if wheelPending {
             wheelPending = false
@@ -264,6 +309,9 @@ final class Editor: NSView, NSTextInputClient {
             while hi+1 < buffer.lines.count && steps < 2000 && !blank(hi) && !blank(hi+1) { hi += 1; steps += 1 }
             bright = lo...max(lo,hi)
         }
+#if DESIGN
+        paragraphFade.update(self,bright:bright,dim:dimOthers ? dimmed:1)
+#endif
 #if !BLIND
         let others = extras.map { (range:$0.range,at:layoutEngine.locate($0.head)) }
         var otherCarets = [Tile]()
@@ -277,6 +325,11 @@ final class Editor: NSView, NSTextInputClient {
         outer: for i in first..<buffer.lines.count {
             let start = buffer.offsets.before(i)
             let lines = layoutEngine.rows(i)
+#if DESIGN
+            let opacity = paragraphFade.opacity(i)
+#else
+            let opacity:Float = bright.contains(i) ? 1:dimmed
+#endif
             let skip = max(0,Int((-rowTop)/lineH))
             if skip > 0 { rowTop += CGFloat(min(skip,lines.count))*lineH }
             for j in min(skip,lines.count)..<lines.count {
@@ -321,7 +374,7 @@ final class Editor: NSView, NSTextInputClient {
 #endif
                 let glyphs = tiles.count
                 row.emit(atlas,origin:SIMD2(x,y+Float(layoutEngine.baseline)*px),into:&tiles)
-                if !bright.contains(i) { for k in glyphs..<tiles.count { tiles[k].color.w *= dimmed } }
+                if opacity < 1 { for k in glyphs..<tiles.count { tiles[k].color.w *= opacity } }
                 if hasMarkedText() && marked.location <= upper && NSMaxRange(marked) > lower {
                     let a = row.x(max(lower,marked.location)-start)
                     let b = row.x(min(upper,NSMaxRange(marked))-start)
@@ -378,6 +431,10 @@ final class Editor: NSView, NSTextInputClient {
             if self.again { self.again = false; self.drawFrame() }
         }
         if ok { frames += 1 } else { drawing = false }
+#if DESIGN
+        let state = [head,anchor,buffer.count]+extras.flatMap { [$0.anchor,$0.head] }
+        if state != reported { reported = state; onCaret?() }
+#endif
     }
     private func centerCaret() {
         let caret = layoutEngine.locate(head)
@@ -404,7 +461,7 @@ final class Editor: NSView, NSTextInputClient {
         }
         let y = padY+CGFloat(layoutEngine.locate(target).visual)*lineH
         if y-scrollY < 2 { scrollY = max(0,y-lineH) }
-        else if y+lineH > scrollY+bounds.height-2 { scrollY = y+lineH*2-bounds.height }
+        else if y+lineH > scrollY+bounds.height-max(2,covered) { scrollY = y+lineH*2-bounds.height+covered }
         scrollY = settled(scrollY)
         onScroll?()
     }

@@ -21,6 +21,10 @@ extension App {
 #if METAL_EDITOR
             active?.editor.onChange = nil
             active?.editor.onScroll = nil
+#if DESIGN
+            active?.editor.onCaret = nil
+            n.editor.onCaret = { [weak self] in self?.updatePill() }
+#endif
 #else
             active?.editor.delegate = nil
             active?.editor.textStorage?.delegate = nil
@@ -266,6 +270,9 @@ extension App {
 #endif
         markEdited(true)
         syncDirtyMark()
+#if DESIGN
+        countText()
+#endif
 #if EXPERIMENT
         scheduleStats()
 #endif
@@ -490,17 +497,18 @@ extension App {
         if workspaceFree { openFolder(); return }
         hiddenSide.toggle()
         if !secondary { dict.set(hiddenSide,forKey:"sideHidden") }
-        refresh()
+        refresh(transition:0.18)
     }
     @objc func changeMode() { setMode(Mode(rawValue:modes.selectedSegment) ?? .write) }
     func setMode(_ new:Mode) {
+        let animateSplit = (mode == .split || new == .split) && !showingPage
         focus = false
 #if METAL_EDITOR && !BLIND
         hidePage()
         if new == .read { findBar.dismiss() }
 #endif
         mode = new
-        refresh()
+        refresh(transition:animateSplit ? 0.18:0)
         takeFocus()
     }
     @objc func togglePreview() { setMode(mode == .read ? .write:.read) }
@@ -511,7 +519,7 @@ extension App {
         hidePage()
 #endif
         focus.toggle()
-        refresh()
+        refresh(transition:0.22)
         takeFocus()
         if let n = active { n.editor.scrollRangeToVisible(n.editor.selectedRange()) }
     }

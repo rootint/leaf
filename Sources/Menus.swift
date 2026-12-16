@@ -84,6 +84,11 @@ extension App {
         add(view,"Line Numbers",#selector(toggleLineNumbers(_:)),"l",[.command,.option])
         lineNumbersItem = view.items.last
         lineNumbersItem?.state = style.lineNumbers ? .on:.off
+#if DESIGN
+        add(view,"Status Pill",#selector(togglePill))
+        StatusPill.menuItem = view.items.last
+        StatusPill.menuItem?.state = dict.bool(forKey:"noStatusPill") ? .off:.on
+#endif
         let sync = view.addItem(withTitle:"Sync Metal to Display",action:#selector(toggleMetalSync(_:)),keyEquivalent:"")
         displaySyncItem = sync
         sync.target = self

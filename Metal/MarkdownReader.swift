@@ -30,6 +30,10 @@ final class MarkdownReader:NSTextView, NSTextFieldDelegate {
     private weak var editing:Note?
     private var source = NSRange()
     private var version = -1
+#if DESIGN
+    // Any extra vertical inset goes below the text, where the status pill sits.
+    override var textContainerOrigin:NSPoint { NSPoint(x:super.textContainerOrigin.x,y:24) }
+#endif
     override func clicked(onLink link:Any,at charIndex:Int) {
         if let key = link as? String, key.hasPrefix("leafwiki:") {
             app?.openWiki(String(key.dropFirst(9)))

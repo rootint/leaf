@@ -328,6 +328,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         divider.drag = { [weak self] x in
             guard let self else { return }
 #if DESIGN
+            self.design.motion.clock.finish()
             let card = self.design.card.frame
             self.ratio = ((x-card.minX)/max(1,card.width)).clamped(0.25...0.75)
             self.arrange()
@@ -386,7 +387,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
             return event
         }
     }
-    func refresh() {
+    func refresh(transition:TimeInterval = 0) {
+#if DESIGN
+        design.motion.begin(self,seconds:transition)
+#endif
         // Assigning an appearance, even the same one, makes every control in the
         // window work out its look again, so only assign it when it changes.
         let look:NSAppearance.Name = style.dark ? .darkAqua:.aqua
@@ -428,15 +432,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
         empty.isHidden = showingPage || active != nil
         modes.isHidden = showingPage
         actions[3].isHidden = showingPage
+#if !DESIGN
         top.isHidden = focusVisible
         sidebar.isHidden = !showSide
-#if !DESIGN
         sideRule.isHidden = !showSide
         rule.isHidden = focusVisible
         setWindowButtonsHidden(focusVisible)
-#endif
         active?.scroll.isHidden = showingPage || (previewing && mode == .read)
         divider.isHidden = showingPage || !previewing || mode != .split
+#else
+        if showingPage { active?.scroll.isHidden = true }
+#endif
         if previewing && preview == nil {
 #if METAL_EDITOR && !BLIND
             let view = MarkdownReader(usingTextLayoutManager:false)
@@ -457,22 +463,29 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDe
             scroll.contentView.postsBoundsChangedNotifications = true
             preview = scroll
         } else if !previewing && preview != nil {
-            preview?.removeFromSuperview()
-            preview = nil
-            reader = nil
-            generation += 1
-            previewDelay?.invalidate()
-            previewQueue.async { [renderer] in
-                renderer.cache.removeAllObjects()
-#if METAL_EDITOR && !BLIND
-                renderer.tokens.reset()
+#if DESIGN
+            if !design.motion.clock.running { removePreview() }
+#else
+            removePreview()
 #endif
-            }
         }
         preview?.isHidden = showingPage
         arrange()
         drawTabs()
         if !showingPage && previewing { requestPreview(now:true) }
+    }
+    func removePreview() {
+        preview?.removeFromSuperview()
+        preview = nil
+        reader = nil
+        generation += 1
+        previewDelay?.invalidate()
+        previewQueue.async { [renderer] in
+            renderer.cache.removeAllObjects()
+#if METAL_EDITOR && !BLIND
+            renderer.tokens.reset()
+#endif
+        }
     }
     func setWindowButtonsHidden(_ hidden:Bool) {
         for kind in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton] {

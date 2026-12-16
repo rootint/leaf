@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 // Isolated functional checks. Runs only in the feature test bundle.
 extension App {
@@ -484,6 +485,14 @@ extension App {
         let horizontal = tabsView.subviews.compactMap { $0 as? HoverRow }
         require(horizontal.count == tabs.count && horizontal[1].frame.minX > horizontal[0].frame.maxX && horizontal[1].frame.minY == horizontal[0].frame.minY,"tabs in one row")
         require(!design.overflow.isHidden && tabsScroll.frame.maxX < design.overflow.frame.minX,"tab overflow")
+        let slide = TabSlide(self,index:0)
+        slide.move(to:horizontal[2].frame.maxX)
+        let shift = -(horizontal[0].frame.width+3)
+        require(horizontal[1].layer?.transform.m41 == shift && horizontal[2].layer?.transform.m41 == shift &&
+                horizontal[3].layer?.transform.m41 == 0 && tabs == tabOrder,"drag opens a horizontal slot")
+        slide.move(to:0)
+        require(horizontal[1].layer?.transform.m41 == 0,"reverse drag")
+        slide.finish()
         dropTab(0,at:horizontal[2].frame.maxX)
         require(tabs[2] == tabOrder[0],"horizontal drop by midpoint")
         dropTab(2,at:0)
@@ -497,13 +506,80 @@ extension App {
         hiddenSide = true
         refresh()
         require(sidebar.isHidden && !tabsScroll.isHiddenOrHasHiddenAncestor,"header independent of sidebar")
-        toggleFocus()
+        if let e = active?.editor {
+            e.layoutSubtreeIfNeeded()
+            let drawn = e.frames
+            toggleFocus()
+            require(e.joiningCommit,"focus layout waits for its picture")
+            e.layoutSubtreeIfNeeded()
+            require(e.frames == drawn+1 && (e.layer as! CAMetalLayer).presentsWithTransaction && !e.joiningCommit,"focus draws with its new frame")
+        } else { toggleFocus() }
+        design.motion.clock.finish()
         require(tabsScroll.isHiddenOrHasHiddenAncestor,"focus hides header")
         hiddenSide = false
         toggleFocus()
         toggleSetting("Horizontal tabs",false,from:design.horizontalTabs)
         require(!DesignParts().horizontalTabs && tabsScroll.superview === sidebar && !design.section.isHidden && !design.title.isHidden && book.scroll.frame.minY == treeY,"restore vertical layout")
+        let verticalSlide = TabSlide(self,index:2)
+        verticalSlide.move(to:0)
+        require(design.tabRows[0].layer?.transform.m42 == 32 && design.tabRows[2].layer?.transform.m42 == 0,"vertical slot")
+        verticalSlide.finish()
+        togglePin(tabs[0])
+        let pinnedSlide = TabSlide(self,index:1)
+        pinnedSlide.move(to:0)
+        require(design.tabRows[0].layer?.transform.m42 == 0,"pinned tab stays put")
+        pinnedSlide.finish()
+        togglePin(tabs[0])
         print("PASS horizontal tabs, files sidebar, overflow, pin, drag, focus and vertical layout")
+        do {
+            let pill = design.pill, e = active!.editor, text = e.string, spot = e.selectedRange()
+            let was = (dict.object(forKey:"statusPill"),dict.object(forKey:"noStatusPill"))
+            func write(_ s:String) { e.write(s,over:NSRange(location:0,length:e.buffer.count)) }
+            require(App.measure("One two,\nthree 🐠🇳🇱") == (3,17),"word and character count \(App.measure("One two,\nthree 🐠🇳🇱"))")
+            for item in PillItem.allCases { setPill(item,[.position,.selection,.lines].contains(item)) }
+            setPill(on:true)
+            write("first\nsecond 🐠 line\nthird")
+            e.goToLine("2:4")
+            updatePill()
+            require(pill.texts == ["Ln 2, Col 4","3 lines"] && !pill.isHidden,"pill position \(pill.texts)")
+            e.setSelectedRange((e.string as NSString).range(of:"second 🐠"))
+            updatePill()
+            require(pill.texts.contains("8 selected"),"pill selection \(pill.texts)")
+            e.setCarets([Caret(anchor:0,head:2),Caret(anchor:6,head:9)],main:1)
+            updatePill()
+            require(pill.texts == ["2 cursors","5 selected","3 lines"],"pill cursors \(pill.texts)")
+            let card = design.card.frame
+            require(card.contains(pill.frame) && card.maxX-pill.frame.maxX == 16 && card.maxY-pill.frame.maxY == 10,"pill in the bottom right corner")
+            require(canvas.hitTest(canvas.convert(NSPoint(x:pill.frame.midX,y:pill.frame.midY),to:canvas.superview)) === pill,"pill takes clicks")
+            // The last line must scroll clear of the pill.
+            write(String(repeating:"line\n",count:200)+"end")
+            e.move(to:e.buffer.count)
+            let last = e.padY+CGFloat(e.layoutEngine.locate(e.head).visual+1)*e.lineH-e.scrollY
+            require(last <= e.bounds.height-(card.maxY-pill.frame.minY),"last line clears the pill")
+            toggleFocus()
+            design.motion.clock.finish()
+            require(pill.isHidden && e.covered == 0,"focus hides the pill")
+            toggleFocus()
+            design.motion.clock.finish()
+            require(!pill.isHidden && pill.alphaValue == 1,"pill returns after focus")
+            setMode(.read)
+            require(pill.texts == ["201 lines"],"reading view hides the caret position")
+            setMode(.write)
+            toggleSetting("Selected characters",false,from:true)
+            require(design.pill.items == [.position,.lines] && dict.stringArray(forKey:"statusPill") == ["position","lines"],"pill settings")
+            toggleSetting("Selected characters",true,from:false)
+            toggleSetting("Show status pill",false,from:true)
+            require(pill.isHidden && e.covered == 0 && StatusPill.menuItem?.state == .off,"pill off")
+            require(pillMenu().items.filter { $0.state == .on }.count == 3,"pill menu marks")
+            togglePill()
+            for (key,value) in [("statusPill",was.0),("noStatusPill",was.1)] {
+                if let value { dict.set(value,forKey:key) } else { dict.removeObject(forKey:key) }
+            }
+            refresh()
+            write(text)
+            e.setSelectedRange(spot)
+            print("PASS status pill contents, placement, focus, reading view and settings")
+        }
 #endif
         let order = tabs, original = active!.url
         let recentLabel = "Control-Tab in recent order"
@@ -602,6 +678,10 @@ extension App {
             while editor.undoStack.groupingLevel > 0 { editor.undoStack.endUndoGrouping() }
             editor.undoStack.removeAllActions()
             setMode(.split)
+#if DESIGN
+            // beginCell hit-tests only the visible area. Reveal the pane first.
+            design.motion.clock.finish()
+#endif
             let view = reader as! MarkdownReader
             view.textStorage!.setAttributedString(storage)
             previewBlocks = change.blocks
